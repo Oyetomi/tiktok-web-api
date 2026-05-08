@@ -1,0 +1,49 @@
+# --- Secrets / credentials ---
+.env
+.env.*
+!.env.example
+creds.txt
+creds.*.txt
+*.creds
+session.json
+session*.json
+cookies.json
+cookies*.json
+
+# --- Captured runtime data (may contain tokens/cookies) ---
+probe_capture.json
+probe_*.json
+recon_*.json
+recon-archive.zip
+playwright-artifacts.zip
+.playwright-mcp/
+
+# --- Media samples ---
+test.mp4
+*.mov
+
+# --- Python ---
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+
+# --- Editor / OS ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# --- Node (signer) ---
+node_modules/
+*.log
