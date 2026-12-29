@@ -37,15 +37,41 @@ class FeedMixin:
         data = self.http.request("/api/preload/item_list/", params=params, from_page="fyp")
         return extract_videos(data.get("itemList", []))
 
+    def following_feed(self, *, count: int = 12) -> list[Video]:
+        """Following tab feed (requires login)."""
+        data = self.http.request(
+            "/api/follow/feed/",
+            params={"count": count, "coverFormat": 2},
+            from_page="following",
+        )
+        return extract_videos(data.get("itemList") or [])
+
+    def resolve_video_id(self, video_id_or_url: str) -> str:
+        """Resolve numeric ID, full TikTok URL, or short link (`vm.tiktok.com` / `vt.tiktok.com` / `/t/`)."""
+        s = str(video_id_or_url).strip()
+        try:
+            return extract_video_id(s)
+        except ValueError:
+            pass
+        if s.startswith(("http://", "https://")) and "tiktok.com" in s.lower():
+            r = self.http.session.get(
+                s,
+                headers={"User-Agent": self.ua, "Accept": "text/html"},
+                allow_redirects=True,
+                timeout=config.DEFAULT_TIMEOUT,
+            )
+            return extract_video_id(str(r.url))
+        raise ValueError(f"Could not extract TikTok video ID from: {video_id_or_url!r}")
+
     def related(self, aweme_id: str, *, count: int = 16) -> list[Video]:
-        video_id = extract_video_id(aweme_id)
+        video_id = self.resolve_video_id(aweme_id)
         params = {"itemID": video_id, "count": count, "coverFormat": 2}
         data = self.http.request("/api/related/item_list/", params=params, from_page="video")
         return extract_videos(data.get("itemList", []))
 
     def video_info(self, video_id_or_url: str) -> Video:
-        """Fetch full video metadata by numeric ID or TikTok URL."""
-        video_id = extract_video_id(video_id_or_url)
+        """Fetch full video metadata by numeric ID, full URL, or `vm.tiktok.com` short link."""
+        video_id = self.resolve_video_id(video_id_or_url)
         data = self.http.request(
             "/api/item/detail/",
             params={"itemId": video_id},

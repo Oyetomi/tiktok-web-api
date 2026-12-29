@@ -1,6 +1,7 @@
 """Comment endpoints."""
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
 from ..extractors import extract_comment
@@ -23,6 +24,24 @@ class CommentMixin:
         )
         items = [extract_comment(c) for c in data.get("comments", []) if c]
         return items, int(data.get("cursor", 0)), bool(data.get("has_more", 0))
+
+    def iter_comments(
+        self, aweme_id: str, *, amount: int = 0, page_size: int = 20
+    ) -> Iterator[Comment]:
+        """Auto-paginating iterator over comments on a video (`amount=0` fetches all)."""
+        cursor = 0
+        yielded = 0
+        while True:
+            comments, cursor, has_more = self.comments(aweme_id, count=page_size, cursor=cursor)
+            if not comments:
+                break
+            for cm in comments:
+                yield cm
+                yielded += 1
+                if amount and yielded >= amount:
+                    return
+            if not has_more:
+                break
 
     def comment_replies(
         self, aweme_id: str, comment_id: str, *, count: int = 20, cursor: int = 0

@@ -36,6 +36,13 @@ def extract_user(data: dict[str, Any]) -> User:
             payload[key] = _extract_avatar_url(payload[key])
     if stats_dict:
         payload["stats"] = UserStats.model_validate(stats_dict)
+    elif any(k in payload for k in ("follower_count", "following_count", "total_favorited", "aweme_count")):
+        payload["stats"] = UserStats(
+            follower_count=int(payload.get("follower_count") or 0),
+            following_count=int(payload.get("following_count") or 0),
+            heart_count=int(payload.get("total_favorited") or 0),
+            video_count=int(payload.get("aweme_count") or 0),
+        )
     return User.model_validate(payload)
 
 

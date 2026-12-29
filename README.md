@@ -9,14 +9,16 @@ Pure Python (`curl_cffi` + `cryptography` ECDSA P-256 TicketGuard) + lightweight
 ```python
 from tiktokrapi import Client, DeviceProfile
 
-# 1. Anonymous reads work with zero config
+# 1. Anonymous reads work with zero config (accepts @username, sec_uid, #hashtag, or short links)
 with Client() as cl:
     user = cl.user_detail(unique_id="khaby.lame")
-    videos, cursor, has_more = cl.user_posts(user.sec_uid, count=10)
-    info = cl.video_info(f"https://www.tiktok.com/@khaby.lame/video/{videos[0].id}")
-    mp4_path = cl.video_download(info.id, folder="./downloads")
-    comments, _, _ = cl.comments(info.id, count=10)
-    results = cl.search("cats")
+    for v in cl.iter_user_posts("@khaby.lame", amount=10):
+        print(v.id, v.desc[:40])
+    mp4_path = cl.video_download(f"https://www.tiktok.com/@khaby.lame/video/{v.id}", folder="./downloads")
+    mp3_path = cl.music_download(v.music.id, folder="./downloads")
+    videos, _, _ = cl.search_videos("cats", count=10)
+    users, _, _ = cl.search_users_typed("khaby", count=10)
+    hvids, _, _ = cl.hashtag_videos("#fyp", count=10)
 
 # 2. Seamless pure-HTTP QR login (zero password cooldown, zero CAPTCHA, zero browser)
 cl = Client(delay_range=(1.0, 2.5))
@@ -30,11 +32,23 @@ cl.dump_settings("settings.json")
 
 # 3. Reuse saved session + device profile + TicketGuard keypair
 cl = Client.from_settings("settings.json")  # also loads Cookie-Editor session.json
-me = cl.account_info()
+me = cl.me()
+saved, _, _ = cl.user_saved(count=20)
 inbox = cl.direct_inbox()
 cl.like(videos[0].id)
 cl.follow(user_id=user.id, sec_user_id=user.sec_uid)
 cl.comment(videos[0].id, "great")
+```
+
+## CLI
+
+```bash
+tiktokrapi login-qr                       # scan QR -> saves settings.json
+tiktokrapi me                             # print logged-in profile JSON
+tiktokrapi user khaby.lame --posts 5      # profile + latest 5 posts
+tiktokrapi download <id-or-url> --out .   # download MP4 (supports vm.tiktok.com links)
+tiktokrapi music <music_id> --out .       # download sound MP3
+tiktokrapi search cats --count 10         # search videos (add --users for accounts)
 ```
 
 ## Install

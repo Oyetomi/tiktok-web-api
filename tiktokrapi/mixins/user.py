@@ -1,8 +1,10 @@
-"""User-related endpoints."""
+"""User-related endpoints, username resolution, and auto-paginating iterators."""
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
+from .. import exceptions
 from ..extractors import extract_user, extract_videos
 from ..types import User, Video
 
@@ -13,17 +15,55 @@ if TYPE_CHECKING:
 class UserMixin:
     self: Client
 
+    def _resolve_sec_uid(self, user_or_sec_uid: str) -> str:
+        """Accept either a TikTok `secUid` (`MS4wLj...`) or a `@username` / handle."""
+        s = user_or_sec_uid.strip().lstrip("@")
+        if not s:
+            raise ValueError("provide a username or sec_uid")
+        if s.startswith("MS4wLj"):
+            return s
+        cache: dict[str, str] = getattr(self, "_sec_uid_cache", None)  # type: ignore[assignment]
+        if cache is None:
+            cache = {}
+            self._sec_uid_cache = cache  # type: ignore[attr-defined]
+        key = s.lower()
+        if key not in cache:
+            user = self.user_detail(unique_id=s)
+            cache[key] = user.sec_uid
+        return cache[key]
+
+    def user_id_from_username(self, username: str) -> str:
+        """Resolve numeric `user_id` from a TikTok handle (instagrapi-style helper)."""
+        return self.user_detail(unique_id=username.strip().lstrip("@")).id
+
+    def user_sec_uid(self, username: str) -> str:
+        """Resolve `sec_uid` from a TikTok handle (cached per Client)."""
+        return self._resolve_sec_uid(username)
+
+    def me(self) -> User:
+        """Fetch the logged-in account's own typed `User` profile."""
+        data = (self.account_info().get("data") or {})
+        sec_uid = data.get("sec_user_id")
+        username = data.get("username")
+        if not sec_uid and not username:
+            raise exceptions.AuthError("Not logged in — account_info returned no user")
+        return self.user_detail(unique_id=username, sec_uid=sec_uid)
+
     def user_detail(self, *, unique_id: str | None = None, sec_uid: str | None = None) -> User:
         """Fetch full user profile by username or secUid."""
-        params = {}
+        params: dict[str, str] = {}
         if unique_id:
-            params["uniqueId"] = unique_id
+            params["uniqueId"] = unique_id.strip().lstrip("@")
         if sec_uid:
             params["secUid"] = sec_uid
         if not params:
             raise ValueError("provide unique_id or sec_uid")
         data = self.http.request("/api/user/detail/", params=params, from_page="user")
-        return extract_user(data["userInfo"])
+        user_info = data.get("userInfo")
+        if not user_info:
+            msg = data.get("statusMsg") or data.get("status_msg") or "user not found"
+            raise exceptions.NotFound(str(msg))
+        return extract_user(user_info)
 
     def user_posts(
         self,
@@ -32,13 +72,14 @@ class UserMixin:
         count: int = 16,
         cursor: int = 0,
     ) -> tuple[list[Video], int, bool]:
-        """List a user's videos. Returns (videos, next_cursor, has_more)."""
+        """List a user's videos (accepts `sec_uid` or `@username`). Returns (videos, next_cursor, has_more)."""
+        resolved = self._resolve_sec_uid(sec_uid)
         params = {
-            "secUid": sec_uid,
+            "secUid": resolved,
             "count": count,
             "cursor": cursor,
             "coverFormat": 2,
-            "language": "en-GB",
+            "language": self.device.app_language,
             "needPinnedItemIds": "true",
             "post_item_list_request_type": 0,
             "video_encoding": "dash",
@@ -50,6 +91,25 @@ class UserMixin:
             bool(data.get("hasMore", False)),
         )
 
+    def iter_user_posts(
+        self, user_or_sec_uid: str, *, amount: int = 0, page_size: int = 30
+    ) -> Iterator[Video]:
+        """Auto-paginating iterator over a user's videos (`amount=0` fetches all)."""
+        sec_uid = self._resolve_sec_uid(user_or_sec_uid)
+        cursor = 0
+        yielded = 0
+        while True:
+            videos, cursor, has_more = self.user_posts(sec_uid, count=page_size, cursor=cursor)
+            if not videos:
+                break
+            for v in videos:
+                yield v
+                yielded += 1
+                if amount and yielded >= amount:
+                    return
+            if not has_more:
+                break
+
     def user_reposts(
         self,
         sec_uid: str,
@@ -57,8 +117,9 @@ class UserMixin:
         count: int = 30,
         cursor: int = 0,
     ) -> tuple[list[Video], int, bool]:
+        resolved = self._resolve_sec_uid(sec_uid)
         params = {
-            "secUid": sec_uid,
+            "secUid": resolved,
             "count": count,
             "cursor": cursor,
             "coverFormat": 2,
@@ -77,14 +138,42 @@ class UserMixin:
         count: int = 30,
         cursor: int = 0,
     ) -> tuple[list[Video], int, bool]:
-        """List a user's liked videos (if public or self). Returns (videos, next_cursor, has_more)."""
+        """List a user's liked videos (if public or self). Accepts `sec_uid` or `@username`."""
+        resolved = self._resolve_sec_uid(sec_uid)
         params = {
-            "secUid": sec_uid,
+            "secUid": resolved,
             "count": count,
             "cursor": cursor,
             "coverFormat": 2,
         }
         data = self.http.request("/api/favorite/item_list/", params=params, from_page="user")
+        return (
+            extract_videos(data.get("itemList", [])),
+            int(data.get("cursor", 0)),
+            bool(data.get("hasMore", False)),
+        )
+
+    def user_saved(
+        self,
+        sec_uid: str | None = None,
+        *,
+        count: int = 30,
+        cursor: int = 0,
+    ) -> tuple[list[Video], int, bool]:
+        """List saved/bookmarked (collected) videos via `/api/user/collect/item_list/`.
+        Defaults to the logged-in account when `sec_uid` is omitted."""
+        if sec_uid:
+            resolved = self._resolve_sec_uid(sec_uid)
+        else:
+            me_data = (self.account_info().get("data") or {})
+            resolved = str(me_data.get("sec_user_id") or "")
+            if not resolved:
+                raise exceptions.AuthError("Provide sec_uid or log in first")
+        data = self.http.request(
+            "/api/user/collect/item_list/",
+            params={"secUid": resolved, "count": count, "cursor": cursor},
+            from_page="user",
+        )
         return (
             extract_videos(data.get("itemList", [])),
             int(data.get("cursor", 0)),
@@ -98,10 +187,11 @@ class UserMixin:
         count: int = 20,
         cursor: int = 0,
     ) -> dict[str, Any]:
-        """List a user's playlists."""
+        """List a user's playlists (accepts `sec_uid` or `@username`)."""
+        resolved = self._resolve_sec_uid(sec_uid)
         return self.http.request(
             "/api/user/playlist/",
-            params={"secUid": sec_uid, "count": count, "cursor": cursor},
+            params={"secUid": resolved, "count": count, "cursor": cursor},
             from_page="user",
         )
 
@@ -113,11 +203,12 @@ class UserMixin:
         min_cursor: int = 0,
         max_cursor: int = 0,
     ) -> tuple[list[User], int, int, bool]:
-        """List a user's followers (`scene=67`). Returns (users, min_cursor, max_cursor, has_more)."""
+        """List a user's followers (`scene=67`). Accepts `sec_uid` or `@username`."""
+        resolved = self._resolve_sec_uid(sec_uid)
         data = self.http.request(
             "/api/user/list/",
             params={
-                "secUid": sec_uid,
+                "secUid": resolved,
                 "count": count,
                 "minCursor": min_cursor,
                 "maxCursor": max_cursor,
@@ -141,11 +232,12 @@ class UserMixin:
         min_cursor: int = 0,
         max_cursor: int = 0,
     ) -> tuple[list[User], int, int, bool]:
-        """List accounts a user follows (`scene=21`). Returns (users, min_cursor, max_cursor, has_more)."""
+        """List accounts a user follows (`scene=21`). Accepts `sec_uid` or `@username`."""
+        resolved = self._resolve_sec_uid(sec_uid)
         data = self.http.request(
             "/api/user/list/",
             params={
-                "secUid": sec_uid,
+                "secUid": resolved,
                 "count": count,
                 "minCursor": min_cursor,
                 "maxCursor": max_cursor,
@@ -161,7 +253,11 @@ class UserMixin:
             bool(data.get("hasMore", False)),
         )
 
-    def notifications(self, *, group_list: str = '[{"count":20,"is_mark_read":0,"group":599,"max_time":0,"min_time":0}]') -> dict[str, Any]:
+    def notifications(
+        self,
+        *,
+        group_list: str = '[{"count":20,"is_mark_read":0,"group":599,"max_time":0,"min_time":0}]',
+    ) -> dict[str, Any]:
         """Fetch logged-in account notifications via /api/notice/multi/."""
         return self.http.request(
             "/api/notice/multi/",
