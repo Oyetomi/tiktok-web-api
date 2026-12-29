@@ -586,7 +586,7 @@ def test_batch_download_with_nothing_new_is_not_a_failure(run, monkeypatch, tmp_
 def test_live_watch_only_stops_when_asked(run, monkeypatch, options, limit):
     seen = {}
 
-    def stream(self, _target, *, max_events, duration_s):
+    def stream(self, _target, *, max_events, duration_s, on_reconnect):
         seen["limit"] = max_events
         return iter([])
 

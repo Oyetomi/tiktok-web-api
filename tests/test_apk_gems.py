@@ -872,7 +872,7 @@ def test_sync_and_async_stream_live_events_and_cli_watch(capsys):
         async def __aexit__(self, *exc: Any) -> None:
             return None
 
-        async def recv(self) -> tuple[bytes, int]:
+        async def recv(self, *, timeout: float | None = None) -> tuple[bytes, int]:
             if self._frames:
                 return self._frames.pop(0), 0
             raise RuntimeError("closed")

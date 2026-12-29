@@ -6,7 +6,8 @@ All wire types and field tags verified directly from `tiktok-48-4-2.apk`:
     `_CommonMessageData_ProtoDecoder`
   - `classes15.dex`: `com.bytedance.android.livesdk.model.message.{_ChatMessage_ProtoDecoder,
     _GiftMessage_ProtoDecoder, _LikeMessage_ProtoDecoder, _MemberMessage_ProtoDecoder,
-    _RoomUserSeqMessage_ProtoDecoder}`
+    _RoomUserSeqMessage_ProtoDecoder, _SocialMessage_ProtoDecoder}`
+  - `classes21.dex`: `_ControlMessage_ProtoDecoder`; `classes32.dex`: `_Gift_ProtoDecoder`
   - `classes45.dex`: `com.bytedance.android.live.base.model.user._User_ProtoDecoder`
 """
 from __future__ import annotations
@@ -31,12 +32,32 @@ METHOD_GIFT = "WebcastGiftMessage"
 METHOD_LIKE = "WebcastLikeMessage"
 METHOD_MEMBER = "WebcastMemberMessage"
 METHOD_ROOM_USER_SEQ = "WebcastRoomUserSeqMessage"
+METHOD_SOCIAL = "WebcastSocialMessage"
+METHOD_CONTROL = "WebcastControlMessage"
+
+# `ControlMessage.action`, as handled by the app's audience screen (`AbsAudienceInteractionFragment`)
+CONTROL_PAUSED = 1
+CONTROL_RESUMED = 2
+CONTROL_ENDED = 3
+CONTROL_CLOSED_BY_TIKTOK = 4
 
 # WebSocket PushFrame payload types (verified live + `com.bytedance.common.wschannel.model.Frame`)
 FRAME_TYPE_MSG = "msg"
 FRAME_TYPE_ACK = "ack"
 FRAME_TYPE_HEARTBEAT = "hb"
 FRAME_TYPE_ENTER_RESP = "im_enter_room_resp"
+
+
+EVENT_KINDS = (
+    "chat", "gift", "like", "join", "follow", "share", "viewers", "pause", "resume", "end", "other",
+)
+_SOCIAL_KINDS = {1: "follow", 3: "share"}
+_CONTROL_KINDS = {
+    CONTROL_PAUSED: "pause",
+    CONTROL_RESUMED: "resume",
+    CONTROL_ENDED: "end",
+    CONTROL_CLOSED_BY_TIKTOK: "end",
+}
 
 
 @dataclass
@@ -136,6 +157,22 @@ class WebcastGiftEvent:
     log_id: str = ""
     send_type: int = 0
     is_first_send_gift: bool = False
+    name: str = ""
+    diamond_count: int = 0
+    combo: bool = False
+
+    @property
+    def is_final(self) -> bool:
+        """Whether this message completes the gift.
+
+        A gift that can be combined (such as a Rose) arrives at least twice: as it is sent, and
+        once more when the combo ends. Count only final messages, or it is counted twice.
+        """
+        return not self.combo or bool(self.repeat_end)
+
+    @property
+    def total_diamonds(self) -> int:
+        return self.diamond_count * max(self.repeat_count, 1)
 
 
 @dataclass
@@ -181,6 +218,26 @@ class WebcastRoomUserSeqEvent:
 
 
 @dataclass
+class WebcastSocialEvent:
+    """Decoded `WebcastSocialMessage` (`classes15.dex`, `_SocialMessage_ProtoDecoder`)."""
+
+    common: WebcastCommonData = field(default_factory=WebcastCommonData)
+    user: WebcastUser | None = None
+    action: int = 0
+    follow_count: int = 0
+    share_count: int = 0
+
+
+@dataclass
+class WebcastControlEvent:
+    """Decoded `WebcastControlMessage` (`classes21.dex`, `_ControlMessage_ProtoDecoder`)."""
+
+    common: WebcastCommonData = field(default_factory=WebcastCommonData)
+    action: int = 0
+    tips: str = ""
+
+
+@dataclass
 class LiveEvent:
     """Unified wrapper around a `ProtoMessageFetchResult.BaseProtoMessage` envelope."""
 
@@ -195,10 +252,47 @@ class LiveEvent:
     like: WebcastLikeEvent | None = None
     member: WebcastMemberEvent | None = None
     room_user_seq: WebcastRoomUserSeqEvent | None = None
+    social: WebcastSocialEvent | None = None
+    control: WebcastControlEvent | None = None
 
     @property
     def parsed(self) -> Any:
-        return self.chat or self.gift or self.like or self.member or self.room_user_seq
+        return (
+            self.chat or self.gift or self.like or self.member
+            or self.room_user_seq or self.social or self.control
+        )
+
+    @property
+    def kind(self) -> str:
+        """What happened, as one of `EVENT_KINDS`."""
+        if self.chat is not None:
+            return "chat"
+        if self.gift is not None:
+            return "gift"
+        if self.like is not None:
+            return "like"
+        if self.member is not None:
+            return "join"
+        if self.room_user_seq is not None:
+            return "viewers"
+        if self.social is not None:
+            return _SOCIAL_KINDS.get(self.social.action, "other")
+        if self.control is not None:
+            return _CONTROL_KINDS.get(self.control.action, "other")
+        return "other"
+
+    @property
+    def user(self) -> WebcastUser:
+        """Who did it; an empty `WebcastUser` when the event has no user."""
+        if self.gift is not None:
+            return self.gift.from_user or WebcastUser()
+        source = self.chat or self.like or self.member or self.social
+        return (source.user if source is not None else None) or WebcastUser()
+
+    @property
+    def ended(self) -> bool:
+        """Whether this event says the LIVE is over."""
+        return self.kind == "end"
 
 
 @dataclass
@@ -344,6 +438,15 @@ def decode_gift_message(buf: bytes) -> WebcastGiftEvent:
             ev.group_id = int(val)
         elif fnum == 13 and wtype == WIRE_VARINT:
             ev.room_fan_ticket_count = int(val)
+        elif fnum == 15 and wtype == WIRE_BYTES:
+            with contextlib.suppress(Exception):
+                for gnum, gtype, gval in decode_fields(val):
+                    if gnum == 10 and gtype == WIRE_VARINT:
+                        ev.combo = bool(gval)
+                    elif gnum == 12 and gtype == WIRE_VARINT:
+                        ev.diamond_count = int(gval)
+                    elif gnum == 16 and gtype == WIRE_BYTES:
+                        ev.name = gval.decode("utf-8", "replace")
         elif fnum == 16 and wtype == WIRE_BYTES:
             ev.log_id = val.decode("utf-8", "replace")
         elif fnum == 17 and wtype == WIRE_VARINT:
@@ -428,6 +531,39 @@ def decode_room_user_seq_message(buf: bytes) -> WebcastRoomUserSeqEvent:
     return ev
 
 
+def decode_social_message(buf: bytes) -> WebcastSocialEvent:
+    """Decode `WebcastSocialMessage`: someone followed the creator or shared the LIVE."""
+    ev = WebcastSocialEvent()
+    for fnum, wtype, val in decode_fields(buf):
+        if fnum == 1 and wtype == WIRE_BYTES:
+            with contextlib.suppress(Exception):
+                ev.common = decode_common_message_data(val)
+        elif fnum == 2 and wtype == WIRE_BYTES:
+            with contextlib.suppress(Exception):
+                ev.user = decode_webcast_user(val)
+        elif fnum == 4 and wtype == WIRE_VARINT:
+            ev.action = int(val)
+        elif fnum == 6 and wtype == WIRE_VARINT:
+            ev.follow_count = int(val)
+        elif fnum == 8 and wtype == WIRE_VARINT:
+            ev.share_count = int(val)
+    return ev
+
+
+def decode_control_message(buf: bytes) -> WebcastControlEvent:
+    """Decode `WebcastControlMessage`: the LIVE was paused, resumed, or ended."""
+    ev = WebcastControlEvent()
+    for fnum, wtype, val in decode_fields(buf):
+        if fnum == 1 and wtype == WIRE_BYTES:
+            with contextlib.suppress(Exception):
+                ev.common = decode_common_message_data(val)
+        elif fnum == 2 and wtype == WIRE_VARINT:
+            ev.action = int(val)
+        elif fnum == 3 and wtype == WIRE_BYTES:
+            ev.tips = val.decode("utf-8", "replace")
+    return ev
+
+
 def decode_base_proto_message(buf: bytes) -> LiveEvent:
     """Decode `ProtoMessageFetchResult.BaseProtoMessage` and dispatch known payload decoders."""
     ev = LiveEvent()
@@ -457,6 +593,10 @@ def decode_base_proto_message(buf: bytes) -> LiveEvent:
                 ev.member = decode_member_message(ev.payload)
             elif ev.method == METHOD_ROOM_USER_SEQ:
                 ev.room_user_seq = decode_room_user_seq_message(ev.payload)
+            elif ev.method == METHOD_SOCIAL:
+                ev.social = decode_social_message(ev.payload)
+            elif ev.method == METHOD_CONTROL:
+                ev.control = decode_control_message(ev.payload)
     return ev
 
 

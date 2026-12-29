@@ -11,9 +11,11 @@ APK-verified (`tiktok-48-4-2.apk`, `classes32.dex`):
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
+from .._live_engine import LiveReconnect
+from ..live import LiveListener
 from ..types import LiveGift, LiveRoom
 from ..webcast_proto import LiveEvent, WebcastFetchResult
 from ._base import _ClientMixinBase
@@ -107,8 +109,20 @@ class LiveMixin(_ClientMixinBase):
         include_initial: bool = True,
         recv_timeout: float = 5.0,
         fallback_to_poll: bool = True,
+        max_reconnects: int | None = 10,
+        on_reconnect: Callable[[LiveReconnect], Any] | None = None,
+        stop: Callable[[], bool] | None = None,
     ) -> Iterator[LiveEvent]:
-        """Stream real-time LIVE chat/gifts/likes/viewers over WebSocket `PushFrame` (live-verified)."""
+        """Stream LIVE chat, gifts, likes, joins, follows, and viewer counts as they happen.
+
+        When the connection drops it is reopened, and TikTok sends what was missed. The stream
+        gives up with `LiveDisconnected` after `max_reconnects` failed attempts in a row (0 never
+        reconnects, `None` never gives up). `on_reconnect` is called before each attempt.
+
+        When the LIVE ends, the last event has `event.ended` set. The stream also finishes after
+        `max_events`, after `duration_s`, or soon after `stop()` returns True. Raises `NotLive`
+        if there is no LIVE to follow.
+        """
         return self._services().live.stream_events(
             room_id_or_username,
             max_events=max_events,
@@ -116,7 +130,17 @@ class LiveMixin(_ClientMixinBase):
             include_initial=include_initial,
             recv_timeout=recv_timeout,
             fallback_to_poll=fallback_to_poll,
+            max_reconnects=max_reconnects,
+            on_reconnect=on_reconnect,
+            stop=stop,
         )
+
+    def live_listener(self, room_id_or_username: str, **options: Any) -> LiveListener:
+        """Handle LIVE events with functions: register them with `.on(...)`, then call `.run()`.
+
+        Takes the same options as `stream_live_events`, except `on_reconnect` and `stop`.
+        """
+        return LiveListener(self, room_id_or_username, **options)
 
     def live_send_chat(
         self,

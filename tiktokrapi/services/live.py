@@ -4,12 +4,23 @@ from __future__ import annotations
 import asyncio
 import builtins
 import contextlib
+import inspect
 import time
-from collections.abc import AsyncIterator, Callable, Iterable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable, Iterator
+from contextlib import aclosing
 from typing import Any
 from urllib.parse import urlencode
 
 from .. import config, exceptions
+from .._live_engine import (
+    DROPS,
+    RECV_ERRORS,
+    ConnectionDropped,
+    LiveReconnect,
+    StreamState,
+    end_event,
+    socket_url,
+)
 from ..async_http import AsyncHttpClient
 from ..endpoints import interact as ep_interact
 from ..endpoints import live as ep_live
@@ -20,8 +31,6 @@ from ..types import LiveGift, LiveRoom
 from ..webcast_proto import (
     LiveEvent,
     WebcastFetchResult,
-    decode_push_frame,
-    decode_push_frame_payload,
     decode_webcast_fetch_result,
     encode_ack_frame,
     encode_heartbeat_frame,
@@ -209,6 +218,26 @@ class LiveService:
                 if wait_s > 0:
                     time.sleep(wait_s)
 
+    def _open_room(self, room_id_or_username: str) -> str:
+        """Resolve a stream target to a room ID, or raise `NotLive`."""
+        target = str(room_id_or_username).strip()
+        room_id = target
+        if not target.isdigit():
+            room = self.user_room(target)
+            if room.room_id and room.is_live:
+                return room.room_id
+            room_id = room.room_id
+        if not room_id or self._is_over(room_id):  # a paused LIVE is not over
+            raise exceptions.NotLive(f"{target} is not LIVE right now")
+        return room_id
+
+    def _is_over(self, room_id: str) -> bool:
+        """Whether TikTok says the room has ended. A failed check is not an answer, so it is False."""
+        try:
+            return self.check_alive(room_id).get(room_id) is False
+        except DROPS:
+            return False
+
     def stream_events(
         self,
         room_id_or_username: str,
@@ -218,109 +247,102 @@ class LiveService:
         include_initial: bool = True,
         recv_timeout: float = 5.0,
         fallback_to_poll: bool = True,
+        max_reconnects: int | None = 10,
+        on_reconnect: Callable[[LiveReconnect], Any] | None = None,
+        stop: Callable[[], bool] | None = None,
     ) -> Iterator[LiveEvent]:
-        rid = self.resolve_room_id(room_id_or_username)
-        deadline = (time.monotonic() + duration_s) if duration_s > 0 else None
-        yielded = 0
-        seen_ids: set[int] = set()
-
-        initial = self.poll_messages(rid)
-        if include_initial:
-            for ev in initial.events:
-                if ev.msg_id and ev.msg_id in seen_ids:
-                    continue
-                if ev.msg_id:
-                    seen_ids.add(ev.msg_id)
-                yield ev
-                yielded += 1
-                if max_events > 0 and yielded >= max_events:
-                    return
-                if deadline is not None and time.monotonic() >= deadline:
-                    return
-
-        if not initial.push_server:
-            if not fallback_to_poll:
-                return
-            for ev in self.iter_events(
-                rid, cursor=initial.cursor, internal_ext=initial.internal_ext
-            ):
-                if ev.msg_id and ev.msg_id in seen_ids:
-                    continue
-                if ev.msg_id:
-                    seen_ids.add(ev.msg_id)
-                yield ev
-                yielded += 1
-                if max_events > 0 and yielded >= max_events:
-                    return
-                if deadline is not None and time.monotonic() >= deadline:
-                    return
-            return
-
-        dev = resolve_device(self.http, self._get_device)
-        ua = resolve_ua(self.http, self._get_ua)
-        ws_url = ep_live.webcast_ws_url(
-            push_server=initial.push_server,
-            room_id=rid,
-            cursor=initial.cursor,
-            internal_ext=initial.internal_ext,
-            route_params=initial.route_params,
-            heartbeat_duration=initial.heartbeat_duration,
-            ua=ua,
-            app_language=getattr(dev, "app_language", "en"),
-            browser_language=getattr(dev, "browser_language", "en-US"),
-            browser_platform=getattr(dev, "browser_platform", "MacIntel"),
-            tz_name=getattr(dev, "tz_name", "UTC"),
-            screen_width=getattr(dev, "screen_width", 1440),
-            screen_height=getattr(dev, "screen_height", 900),
+        room_id = self._open_room(room_id_or_username)
+        state = StreamState(
+            max_events=max_events,
+            duration_s=duration_s,
+            max_reconnects=max_reconnects,
+            stop=stop,
+            closed=lambda: bool(getattr(self.http, "closed", False)),
         )
-        hb_interval = max((initial.heartbeat_duration or 10000) / 1000.0, 5.0)
-        last_hb = time.monotonic()
+        first = self.poll_messages(room_id)
+        if include_initial:
+            yield from state.fresh(first.events)
+        else:
+            state.skip(first.events)
+        state.move_to(first)
+        handshake: WebcastFetchResult | None = first
+        while not state.finished():
+            try:
+                if handshake is None:
+                    handshake = self.poll_messages(room_id)
+                if handshake.push_server:
+                    yield from self._read_socket(room_id, state, handshake, recv_timeout)
+                elif fallback_to_poll:
+                    yield from self._read_polls(room_id, state, handshake)
+                else:
+                    raise ConnectionDropped("TikTok did not offer a streaming server")
+                continue
+            except DROPS as exc:
+                error = exc
+            if state.finished():
+                return
+            if self._is_over(room_id):
+                yield from state.fresh([end_event(room_id)])
+                return
+            handshake = None
+            retry = state.next_try(error)
+            if on_reconnect is not None:
+                on_reconnect(retry)
+            for nap in state.naps(retry.delay):
+                time.sleep(nap)
+
+    def _read_socket(
+        self, room_id: str, state: StreamState, handshake: WebcastFetchResult, recv_timeout: float
+    ) -> Iterator[LiveEvent]:
+        """Yield events from one WebSocket until the stream finishes or the connection drops."""
+        ua = resolve_ua(self.http, self._get_ua)
+        device = resolve_device(self.http, self._get_device)
         ws = self.http.ws_connect(
-            ws_url,
+            socket_url(handshake, state, room_id, device=device, ua=ua),
             headers={"User-Agent": ua, "Origin": config.API_BASE},
             timeout=config.DEFAULT_TIMEOUT,
         )
         try:
-            while True:
-                now = time.monotonic()
-                if deadline is not None and now >= deadline:
-                    return
-                if now - last_hb >= hb_interval:
-                    with contextlib.suppress(Exception):
-                        ws.send_binary(encode_heartbeat_frame())
-                    last_hb = now
-                wait_t = recv_timeout
-                if deadline is not None:
-                    wait_t = min(wait_t, max(0.1, deadline - now))
+            state.connected(handshake.heartbeat_duration)
+            while not state.finished():
+                if state.heartbeat_due():
+                    ws.send_binary(encode_heartbeat_frame())
+                message = None
                 try:
-                    raw_data, _flags = ws.recv(timeout=wait_t)
-                except TimeoutError:
-                    continue
-                except Exception as exc:
-                    if "timed out" in str(exc).lower() or "timeout" in str(exc).lower():
-                        continue
-                    break
-                if not raw_data:
-                    continue
-                frame = decode_push_frame(bytes(raw_data))
-                parsed = decode_push_frame_payload(frame)
-                if parsed is None:
-                    continue
-                if parsed.need_ack:
-                    with contextlib.suppress(Exception):
-                        ws.send_binary(encode_ack_frame(frame.log_id, parsed.internal_ext))
-                for ev in parsed.events:
-                    if ev.msg_id and ev.msg_id in seen_ids:
-                        continue
-                    if ev.msg_id:
-                        seen_ids.add(ev.msg_id)
-                    yield ev
-                    yielded += 1
-                    if max_events > 0 and yielded >= max_events:
-                        return
+                    raw, flags = ws.recv(timeout=state.wait(recv_timeout))
+                except RECV_ERRORS as exc:
+                    state.check_timeout(exc)
+                else:
+                    message = state.read(bytes(raw), flags)
+                if message is not None:
+                    if message.batch.need_ack:
+                        ws.send_binary(encode_ack_frame(message.log_id, message.batch.internal_ext))
+                    yield from state.fresh(message.batch.events)
+                    state.move_to(message.batch)
+                if state.should_check_room() and self._is_over(room_id):
+                    yield from state.fresh([end_event(room_id)])
         finally:
             with contextlib.suppress(Exception):
                 ws.close()
+
+    def _read_polls(
+        self, room_id: str, state: StreamState, batch: WebcastFetchResult
+    ) -> Iterator[LiveEvent]:
+        """Yield events by asking repeatedly, for when TikTok offers no WebSocket."""
+        state.connected(0)
+        while not state.finished():
+            for nap in state.naps(max(batch.fetch_interval / 1000.0, 1.0)):
+                time.sleep(nap)
+            if state.finished():
+                return
+            batch = self.poll_messages(
+                room_id, cursor=state.cursor, internal_ext=state.internal_ext
+            )
+            state.polled(batch)
+            yield from state.fresh(batch.events)
+            state.move_to(batch)
+            if state.should_check_room() and self._is_over(room_id):
+                yield from state.fresh([end_event(room_id)])
 
     def send_chat(
         self,
@@ -561,6 +583,26 @@ class AsyncLiveService:
                 if wait_s > 0:
                     await asyncio.sleep(wait_s)
 
+    async def _open_room(self, room_id_or_username: str) -> str:
+        """Resolve a stream target to a room ID, or raise `NotLive`."""
+        target = str(room_id_or_username).strip()
+        room_id = target
+        if not target.isdigit():
+            room = await self.user_room(target)
+            if room.room_id and room.is_live:
+                return room.room_id
+            room_id = room.room_id
+        if not room_id or await self._is_over(room_id):  # a paused LIVE is not over
+            raise exceptions.NotLive(f"{target} is not LIVE right now")
+        return room_id
+
+    async def _is_over(self, room_id: str) -> bool:
+        """Whether TikTok says the room has ended. A failed check is not an answer, so it is False."""
+        try:
+            return (await self.check_alive(room_id)).get(room_id) is False
+        except DROPS:
+            return False
+
     async def stream_events(
         self,
         room_id_or_username: str,
@@ -570,105 +612,111 @@ class AsyncLiveService:
         include_initial: bool = True,
         recv_timeout: float = 5.0,
         fallback_to_poll: bool = True,
+        max_reconnects: int | None = 10,
+        on_reconnect: Callable[[LiveReconnect], Any] | None = None,
+        stop: Callable[[], bool] | None = None,
     ) -> AsyncIterator[LiveEvent]:
-        rid = await self.resolve_room_id(room_id_or_username)
-        deadline = (time.monotonic() + duration_s) if duration_s > 0 else None
-        yielded = 0
-        seen_ids: set[int] = set()
-
-        initial = await self.poll_messages(rid)
-        if include_initial:
-            for ev in initial.events:
-                if ev.msg_id and ev.msg_id in seen_ids:
-                    continue
-                if ev.msg_id:
-                    seen_ids.add(ev.msg_id)
-                yield ev
-                yielded += 1
-                if max_events > 0 and yielded >= max_events:
-                    return
-                if deadline is not None and time.monotonic() >= deadline:
-                    return
-
-        if not initial.push_server:
-            if not fallback_to_poll:
-                return
-            async for ev in self.iter_events(
-                rid, cursor=initial.cursor, internal_ext=initial.internal_ext
-            ):
-                if ev.msg_id and ev.msg_id in seen_ids:
-                    continue
-                if ev.msg_id:
-                    seen_ids.add(ev.msg_id)
-                yield ev
-                yielded += 1
-                if max_events > 0 and yielded >= max_events:
-                    return
-                if deadline is not None and time.monotonic() >= deadline:
-                    return
-            return
-
-        dev = resolve_device(self.http, self._get_device)
-        ua = resolve_ua(self.http, self._get_ua)
-        ws_url = ep_live.webcast_ws_url(
-            push_server=initial.push_server,
-            room_id=rid,
-            cursor=initial.cursor,
-            internal_ext=initial.internal_ext,
-            route_params=initial.route_params,
-            heartbeat_duration=initial.heartbeat_duration,
-            ua=ua,
-            app_language=getattr(dev, "app_language", "en"),
-            browser_language=getattr(dev, "browser_language", "en-US"),
-            browser_platform=getattr(dev, "browser_platform", "MacIntel"),
-            tz_name=getattr(dev, "tz_name", "UTC"),
-            screen_width=getattr(dev, "screen_width", 1440),
-            screen_height=getattr(dev, "screen_height", 900),
+        room_id = await self._open_room(room_id_or_username)
+        state = StreamState(
+            max_events=max_events,
+            duration_s=duration_s,
+            max_reconnects=max_reconnects,
+            stop=stop,
+            closed=lambda: bool(getattr(self.http, "closed", False)),
         )
-        hb_interval = max((initial.heartbeat_duration or 10000) / 1000.0, 5.0)
-        last_hb = time.monotonic()
+        first = await self.poll_messages(room_id)
+        if include_initial:
+            for event in state.fresh(first.events):
+                yield event
+        else:
+            state.skip(first.events)
+        state.move_to(first)
+        handshake: WebcastFetchResult | None = first
+        while not state.finished():
+            try:
+                if handshake is None:
+                    handshake = await self.poll_messages(room_id)
+                if handshake.push_server:
+                    source = self._read_socket(room_id, state, handshake, recv_timeout)
+                    async with aclosing(source) as events:
+                        async for event in events:
+                            yield event
+                elif fallback_to_poll:
+                    async with aclosing(self._read_polls(room_id, state, handshake)) as events:
+                        async for event in events:
+                            yield event
+                else:
+                    raise ConnectionDropped("TikTok did not offer a streaming server")
+                continue
+            except DROPS as exc:
+                error = exc
+            if state.finished():
+                return
+            if await self._is_over(room_id):
+                for event in state.fresh([end_event(room_id)]):
+                    yield event
+                return
+            handshake = None
+            retry = state.next_try(error)
+            if on_reconnect is not None:
+                result = on_reconnect(retry)
+                if inspect.isawaitable(result):
+                    await result
+            for nap in state.naps(retry.delay):
+                await asyncio.sleep(nap)
+
+    async def _read_socket(
+        self, room_id: str, state: StreamState, handshake: WebcastFetchResult, recv_timeout: float
+    ) -> AsyncGenerator[LiveEvent, None]:
+        """Yield events from one WebSocket until the stream finishes or the connection drops."""
+        ua = resolve_ua(self.http, self._get_ua)
+        device = resolve_device(self.http, self._get_device)
         async with self.http.ws_connect(
-            ws_url,
+            socket_url(handshake, state, room_id, device=device, ua=ua),
             headers={"User-Agent": ua, "Origin": config.API_BASE},
             timeout=config.DEFAULT_TIMEOUT,
         ) as ws:
-            while True:
-                now = time.monotonic()
-                if deadline is not None and now >= deadline:
-                    return
-                if now - last_hb >= hb_interval:
-                    with contextlib.suppress(Exception):
-                        await ws.send_binary(encode_heartbeat_frame())
-                    last_hb = now
-                wait_t = recv_timeout
-                if deadline is not None:
-                    wait_t = min(wait_t, max(0.1, deadline - now))
+            state.connected(handshake.heartbeat_duration)
+            while not state.finished():
+                if state.heartbeat_due():
+                    await ws.send_binary(encode_heartbeat_frame())
+                message = None
                 try:
-                    raw_data, _flags = await asyncio.wait_for(ws.recv(), timeout=wait_t)
-                except (TimeoutError, asyncio.TimeoutError):
-                    continue
-                except Exception as exc:
-                    if "timed out" in str(exc).lower() or "timeout" in str(exc).lower():
-                        continue
-                    break
-                if not raw_data:
-                    continue
-                frame = decode_push_frame(bytes(raw_data))
-                parsed = decode_push_frame_payload(frame)
-                if parsed is None:
-                    continue
-                if parsed.need_ack:
-                    with contextlib.suppress(Exception):
-                        await ws.send_binary(encode_ack_frame(frame.log_id, parsed.internal_ext))
-                for ev in parsed.events:
-                    if ev.msg_id and ev.msg_id in seen_ids:
-                        continue
-                    if ev.msg_id:
-                        seen_ids.add(ev.msg_id)
-                    yield ev
-                    yielded += 1
-                    if max_events > 0 and yielded >= max_events:
-                        return
+                    raw, flags = await ws.recv(timeout=state.wait(recv_timeout))
+                except RECV_ERRORS as exc:
+                    state.check_timeout(exc)
+                else:
+                    message = state.read(bytes(raw), flags)
+                if message is not None:
+                    if message.batch.need_ack:
+                        await ws.send_binary(encode_ack_frame(message.log_id, message.batch.internal_ext))
+                    for event in state.fresh(message.batch.events):
+                        yield event
+                    state.move_to(message.batch)
+                if state.should_check_room() and await self._is_over(room_id):
+                    for event in state.fresh([end_event(room_id)]):
+                        yield event
+
+    async def _read_polls(
+        self, room_id: str, state: StreamState, batch: WebcastFetchResult
+    ) -> AsyncGenerator[LiveEvent, None]:
+        """Yield events by asking repeatedly, for when TikTok offers no WebSocket."""
+        state.connected(0)
+        while not state.finished():
+            for nap in state.naps(max(batch.fetch_interval / 1000.0, 1.0)):
+                await asyncio.sleep(nap)
+            if state.finished():
+                return
+            batch = await self.poll_messages(
+                room_id, cursor=state.cursor, internal_ext=state.internal_ext
+            )
+            state.polled(batch)
+            for event in state.fresh(batch.events):
+                yield event
+            state.move_to(batch)
+            if state.should_check_room() and await self._is_over(room_id):
+                for event in state.fresh([end_event(room_id)]):
+                    yield event
 
     async def send_chat(
         self,

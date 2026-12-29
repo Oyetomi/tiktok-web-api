@@ -230,17 +230,46 @@ for playlist in cl.iter_user_playlists("@zachking"):
 
 ### Follow a LIVE stream
 
-```python
-room = cl.live_user_room("gbnews")
+Register a function for each kind of event, then call `run()`:
 
-if room.is_live:
-    print(room.title, room.viewer_count, room.hls_url)
-    for event in cl.stream_live_events(room.room_id, duration_s=60):
-        if event.chat and event.chat.user:
-            print(event.chat.user.username, event.chat.content)
+```python
+live = cl.live_listener("gbnews")
+
+@live.on("chat")
+def show(event):
+    print(event.user.username, event.chat.content)
+
+@live.on("gift")
+def thank(event):
+    print(f"{event.user.nickname} sent {event.gift.name} x{event.gift.repeat_count}")
+
+ended = live.run()  # True when the LIVE ended, False after live.stop() or a limit
 ```
 
-Each event also has `gift`, `like`, `member` (someone joined), and `room_user_seq` (viewer count); the ones that do not apply are `None`. Set `max_events` or `duration_s` to stop early.
+| Kind | When | Details in |
+|---|---|---|
+| `chat` | Someone wrote a message | `event.chat` |
+| `gift` | A gift was sent; runs once per gift, when any combo is finished | `event.gift` |
+| `like`, `join`, `follow`, `share` | A viewer did that | `event.like`, `event.member`, `event.social` |
+| `viewers` | The viewer count changed | `event.room_user_seq` |
+| `pause`, `resume`, `end` | The LIVE was paused, came back, or ended | `event.control` |
+| `other`, `all` | Anything not listed above; every event | `event.method` |
+| `reconnect` | The connection dropped and is being reopened | The function gets a `LiveReconnect` (`attempt`, `delay`, `error`) |
+
+To loop over the events yourself, use `stream_live_events()`. `event.kind` holds the names above:
+
+```python
+for event in cl.stream_live_events("gbnews", duration_s=60):
+    if event.kind == "chat":
+        print(event.user.username, event.chat.content)
+    elif event.ended:
+        print("The LIVE is over")
+```
+
+> [!NOTE]
+> TikTok reports a combo gift such as a Rose more than once. When you loop over events, count only those where `event.gift.is_final` is true.
+
+Both reconnect on their own when the connection drops. TikTok then sends what was missed, up to about the last 50 seconds. They raise `NotLive` if there is no LIVE to follow, and `LiveDisconnected` after `max_reconnects` failed attempts in a row (default 10; `0` never reconnects, `None` never gives up). Set `max_events` or `duration_s` to stop early.
 
 ### Read comments and replies
 
@@ -466,7 +495,8 @@ Methods that take `sec_uid` also accept `@username`, except for `user_detail()`,
 | `live_check_alive(room_ids)` | Whether each room is LIVE, as a dictionary |
 | `live_gift_list(room_id)` | Gifts available in a room |
 | `search_live(keyword)` / `iter_search_live(keyword)` | Search active streams (*login*) |
-| `stream_live_events(room_id_or_username)` | Real-time events over WebSocket |
+| `live_listener(room_id_or_username)` | Call your functions as events arrive |
+| `stream_live_events(room_id_or_username)` | Loop over events as they arrive; reconnects on its own |
 | `iter_live_events(room_id)` | The same events by polling; stops after `max_polls` (default 10) |
 | `live_poll_messages(room_id)` | A single poll, as a `WebcastFetchResult` |
 | `live_send_chat(room_id, text)` | Post in the LIVE chat (*login*) |
@@ -546,6 +576,8 @@ except TikTokError as e:
 | `AuthError` | The session is missing, expired, or refused (HTTP 401/403) |
 | `RateLimited` | TikTok returned HTTP 429 and any retries ran out |
 | `NetworkError` | The connection or proxy failed, or TikTok returned a server error, and any retries ran out |
+| `LiveDisconnected` | The connection to a LIVE was lost and could not be restored (a kind of `NetworkError`) |
+| `NotLive` | The user or room is not LIVE (a kind of `NotFound`) |
 | `ActionBlocked` | TikTok rejected an action called with `check=True` |
 | `PrivateAccount` | The account or video is private |
 | `SignatureError` | The response was still empty after a token refresh and retry |
@@ -653,7 +685,7 @@ async def main():
 asyncio.run(main())
 ```
 
-It has the same methods as `Client`, except for `start_qr_login`, `dump_session`, and `load_session`. Await normal methods and use `async for` with `iter_*` and `stream_live_events()`.
+It has the same methods as `Client`, except for `start_qr_login`, `dump_session`, and `load_session`. Await normal methods and use `async for` with `iter_*` and `stream_live_events()`. With `live_listener()`, use `await live.run()`; the functions you register can be `async`.
 
 ## Plugins
 
@@ -709,6 +741,8 @@ tiktokrapi/
 ├── extractors.py    Raw JSON & HTML hydration adapters
 ├── im_proto.py      Zero-dependency ByteDance IM protobuf codec (all tags verified from APK)
 ├── webcast_proto.py Zero-dependency TikTok LIVE Webcast protobuf decoder (verified from APK)
+├── live.py          Event handlers for LIVE streams (`live_listener`)
+├── _live_engine.py  LIVE reconnect, resume, and end-of-stream rules shared by both clients
 ├── exceptions.py    Error hierarchy (AuthError, ActionBlocked, PrivateAccount, ...)
 ├── cli.py / _ui.py  Command-line tool and terminal UI
 ├── auth/            QR, password, email-code, TOTP/email 2FA, and browser/CDP login
@@ -727,7 +761,7 @@ Last checked against TikTok on **2026-12-29**.
 | Session | `login_qr`, `is_session_valid`, settings save and load, `account_info`, `account_settings`, `notifications`, `notification_counts` |
 | Users & Playlists | `user_detail` (including HTML hydration fallback), `me`, `user_posts` (including `/api/creator/item_list/` fallback), `user_reposts` (including `/tiktok/v1/upvote/item/list` fallback), `user_upvotes`, `video_reposters`, `user_liked`, `user_saved`, `user_playlists`, `user_playlists_typed`, `playlist_videos`, `user_followers`, `user_following`, `user_stories` |
 | Videos & Feeds | `fyp`, `preload`, `following_feed`, `related`, `explore_categories`, `explore`, `video_info` (including HTML hydration fallback), `video_download` (sync & async streaming), `photo_download`, `video_subtitles`, `video_transcript` |
-| Discovery & LIVE | `search`, `search_videos`, `search_users`, `search_users_typed`, `search_suggest`, `search_live`, `live_user_room`, `is_user_live`, `live_room_info`, `live_rooms_info`, `live_check_alive`, `live_gift_list`, `live_poll_messages`, `iter_live_events`, `stream_live_events` (WebSocket `PushFrame` + gzip + ACK/HB), `hashtag_detail`, `hashtag_info`, `hashtag_videos`, `music_detail`, `music_videos`, `music_download` |
+| Discovery & LIVE | `search`, `search_videos`, `search_users`, `search_users_typed`, `search_suggest`, `search_live`, `live_user_room`, `is_user_live`, `live_room_info`, `live_rooms_info`, `live_check_alive`, `live_gift_list`, `live_poll_messages`, `iter_live_events`, `stream_live_events` (including recovery from dropped connections and the end of a LIVE), `live_listener`, `hashtag_detail`, `hashtag_info`, `hashtag_videos`, `music_detail`, `music_videos`, `music_download` |
 | Comments | `comments`, `comment_replies`, `comment`, `comment_like`, `comment_unlike`, `comment_delete` |
 | Actions | `like`, `unlike`, `follow`, `unfollow`, `favorite`, `unfavorite`, `upload`, `delete_video` |
 | Messages | `direct_inbox` (`cmd=204`), `direct_conversations` (`cmd=2006`) |

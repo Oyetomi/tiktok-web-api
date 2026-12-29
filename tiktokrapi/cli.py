@@ -13,12 +13,13 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import asdict
+from itertools import chain
 from pathlib import Path
 from typing import Any, NoReturn
 
 from curl_cffi import CurlError
 
-from . import Client, __version__, exceptions
+from . import Client, LiveReconnect, __version__, exceptions
 from ._ui import (
     UI,
     Row,
@@ -774,7 +775,9 @@ def cmd_explore(args: argparse.Namespace, ui: UI) -> None:
 
 
 def _live_event_json(ev: Any) -> dict[str, Any]:
-    out: dict[str, Any] = {"method": ev.method, "msg_id": ev.msg_id, "is_history": ev.is_history}
+    out: dict[str, Any] = {
+        "type": ev.kind, "method": ev.method, "msg_id": ev.msg_id, "is_history": ev.is_history,
+    }
     if ev.chat is not None:
         out["chat"] = {
             "user": ev.chat.user.username if ev.chat.user else "",
@@ -785,6 +788,9 @@ def _live_event_json(ev: Any) -> dict[str, Any]:
         out["gift"] = {
             "user": ev.gift.from_user.username if ev.gift.from_user else "",
             "gift_id": ev.gift.gift_id,
+            "name": ev.gift.name,
+            "diamonds": ev.gift.total_diamonds,
+            "final": ev.gift.is_final,
             "repeat_count": ev.gift.repeat_count,
             "combo_count": ev.gift.combo_count,
             "fan_ticket_count": ev.gift.fan_ticket_count,
@@ -803,7 +809,38 @@ def _live_event_json(ev: Any) -> dict[str, Any]:
         }
     elif ev.room_user_seq is not None:
         out["viewers"] = ev.room_user_seq.viewer_count
+    elif ev.social is not None:
+        out["social"] = {"user": ev.user.username, "action": ev.social.action}
+    elif ev.control is not None:
+        out["control"] = {"action": ev.control.action, "tips": ev.control.tips}
     return out
+
+
+def _live_event_line(ui: UI, ev: Any) -> str:
+    """One line for `live --watch`, or "" for events that have nothing to show."""
+    who = f"@{clean(ev.user.username)}" if ev.user.username else "Someone"
+    if ev.kind == "chat":
+        return f"{ui.accent(who)}: {clean(ev.chat.content)}"
+    if ev.kind == "gift":
+        if not ev.gift.is_final:  # the same gift is reported again when its combo ends
+            return ""
+        name = clean(ev.gift.name) or f"gift #{ev.gift.gift_id}"
+        times = f" ×{ev.gift.repeat_count}" if ev.gift.repeat_count > 1 else ""
+        worth = f" ({plural(ev.gift.total_diamonds, 'diamond')})" if ev.gift.diamond_count else ""
+        return f"{ui.good('GIFT')} {who} sent {name}{times}{worth}"
+    if ev.kind == "like":
+        return f"{ui.dim('LIKE')} {who} +{ev.like.count} (total {ev.like.total})"
+    if ev.kind == "join":
+        return f"{ui.dim('JOIN')} {who} ({ev.member.count} watching)"
+    if ev.kind == "viewers":
+        return f"{ui.dim('VIEWERS')} {ev.room_user_seq.viewer_count}"
+    return {
+        "follow": f"{ui.good('FOLLOW')} {who} followed the creator",
+        "share": f"{ui.dim('SHARE')} {who} shared the LIVE",
+        "pause": ui.dim("The LIVE is paused."),
+        "resume": ui.dim("The LIVE is back."),
+        "end": "The LIVE has ended.",
+    }.get(ev.kind, "")
 
 
 def cmd_live(args: argparse.Namespace, ui: UI) -> None:
@@ -811,31 +848,25 @@ def cmd_live(args: argparse.Namespace, ui: UI) -> None:
     if args.watch:
         target = args.watch.strip()
         limit = max(0, args.count or 0)  # watching has no limit unless one is given
+
+        def reconnecting(retry: LiveReconnect) -> None:
+            print(f"Connection lost. Reconnecting (try {retry.attempt})…", file=sys.stderr, flush=True)
+
         with _open_client(args) as cl:
+            events = iter(cl.stream_live_events(
+                target, max_events=limit, duration_s=args.seconds, on_reconnect=reconnecting
+            ))
+            with ui.status(f"Joining the LIVE ({target})…"):
+                first = next(events, None)
             if not args.as_json:
                 ui.heading(f"LIVE · {clean(target)}", "" if limit or args.seconds else "Ctrl-C to stop")
-            received = 0
-            for ev in cl.stream_live_events(target, max_events=limit, duration_s=args.seconds):
-                received += 1
+                if first is None:
+                    ui.empty("Nothing came through.")
+            for ev in chain([] if first is None else [first], events):
                 if args.as_json:
                     print(json.dumps(_live_event_json(ev), ensure_ascii=False), flush=True)
-                    continue
-                if ev.chat is not None:
-                    who = f"@{clean(ev.chat.user.username)}" if ev.chat.user and ev.chat.user.username else "viewer"
-                    print(f"  {ui.accent(who)}: {clean(ev.chat.content)}", flush=True)
-                elif ev.gift is not None:
-                    who = f"@{clean(ev.gift.from_user.username)}" if ev.gift.from_user and ev.gift.from_user.username else "viewer"
-                    print(f"  {ui.good('GIFT')} {who} sent gift #{ev.gift.gift_id} x{ev.gift.repeat_count}", flush=True)
-                elif ev.like is not None:
-                    who = f"@{clean(ev.like.user.username)}" if ev.like.user and ev.like.user.username else "viewer"
-                    print(f"  {ui.dim('LIKE')} {who} +{ev.like.count} (total {ev.like.total})", flush=True)
-                elif ev.member is not None:
-                    who = f"@{clean(ev.member.user.username)}" if ev.member.user and ev.member.user.username else "viewer"
-                    print(f"  {ui.dim('JOIN')} {who} ({ev.member.count} watching)", flush=True)
-                elif ev.room_user_seq is not None:
-                    print(f"  {ui.dim('VIEWERS')} {ev.room_user_seq.viewer_count}", flush=True)
-            if not received and not args.as_json:
-                ui.empty("Nothing came through. The stream may have ended.")
+                elif line := _live_event_line(ui, ev):
+                    print(f"  {line}", flush=True)
         return
     if args.check:
         ids = [x.strip() for x in args.check.split(",") if x.strip()]
@@ -1758,6 +1789,11 @@ def _explain(exc: Exception, args: argparse.Namespace) -> tuple[str, str]:
         detail = clean(exc.status_msg)
         return (f"TikTok rejected this action{f': {detail}' if detail else ''} (code {exc.status_code}).",
                 "It may be limiting your account. Wait a while before you try again.")
+    if isinstance(exc, exceptions.NotLive):
+        return f"{text[:1].upper()}{text[1:]}.", ""
+    if isinstance(exc, exceptions.LiveDisconnected):
+        return ("Lost the connection to the LIVE and could not get it back.",
+                "Check your internet connection, then run the command again.")
     if isinstance(exc, (CurlError, exceptions.NetworkError)):
         return "Could not reach TikTok.", "Check your internet connection" + (" and the --proxy address." if args.proxy else ".")
     if isinstance(exc, (exceptions.SignatureError, exceptions.RateLimited)):

@@ -79,6 +79,7 @@ class AsyncHttpClient:
         self.odin_id = odin_id
         self._plugins: list[Any] = []
 
+        self.closed = False
         self.session: curl_requests.AsyncSession[Any] = curl_requests.AsyncSession(
             impersonate=self.device.impersonate
         )
@@ -615,4 +616,5 @@ class AsyncHttpClient:
         return payload
 
     async def aclose(self) -> None:
+        self.closed = True
         await self.session.close()

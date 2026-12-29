@@ -22,6 +22,7 @@ from .auth.cdp import harvest_cdp_settings
 from .auth.ticketguard import TicketGuard
 from .endpoints import users as ep_users
 from .im_proto import IMResponse
+from .live import AsyncLiveListener
 from .plugins import (
     FileSessionStore,
     ProxyPool,
@@ -1174,6 +1175,10 @@ class AsyncClient:
         if self._sync_adapter is not None:
             return self._iter_adapter("stream_live_events", room_id_or_username, **kwargs)
         return self.services.live.stream_events(room_id_or_username, **kwargs)
+
+    def live_listener(self, room_id_or_username: str, **options: Any) -> AsyncLiveListener:
+        """Handle LIVE events with plain or `async` functions, then `await listener.run()`."""
+        return AsyncLiveListener(self, room_id_or_username, **options)
 
     async def live_send_chat(
         self, room_id: str, content: str, *, check: bool = False

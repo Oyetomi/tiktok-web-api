@@ -69,6 +69,7 @@ class HttpClient:
         self.odin_id = odin_id
         self._plugins: list[Any] = []
 
+        self.closed = False
         self.session: curl_requests.Session[Any] = curl_requests.Session(
             impersonate=self.device.impersonate
         )
@@ -591,5 +592,6 @@ class HttpClient:
         return payload
 
     def close(self) -> None:
+        self.closed = True
         with self._session_lock:
             self.session.close()

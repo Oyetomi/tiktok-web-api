@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config, exceptions
+from ._live_engine import LiveReconnect
 from .async_http import AsyncHttpClient
 from .auth.cdp import harvest_cdp_settings
 from .auth.http_login import IDVChallenge, QRLoginSession
@@ -28,6 +29,7 @@ from .im_proto import (
     RecallMessageResult,
     SendMessageResult,
 )
+from .live import AsyncLiveListener, LiveListener
 from .mixins.auth import AuthMixin
 from .mixins.comment import CommentMixin
 from .mixins.direct import DirectMixin
@@ -69,12 +71,14 @@ from .webcast_proto import (
     LiveEvent,
     WebcastChatEvent,
     WebcastCommonData,
+    WebcastControlEvent,
     WebcastFetchResult,
     WebcastGiftEvent,
     WebcastLikeEvent,
     WebcastMemberEvent,
     WebcastPushFrame,
     WebcastRoomUserSeqEvent,
+    WebcastSocialEvent,
     WebcastUser,
     decode_push_frame,
     decode_push_frame_payload,
@@ -89,6 +93,7 @@ __version__ = "0.1.0"
 __all__ = [
     "ActionResult",
     "AsyncClient",
+    "AsyncLiveListener",
     "AsyncHttpClient",
     "AsyncServiceRegistry",
     "Client",
@@ -109,6 +114,8 @@ __all__ = [
     "IMResponse",
     "LiveEvent",
     "LiveGift",
+    "LiveListener",
+    "LiveReconnect",
     "LiveRoom",
     "MemorySessionStore",
     "ModifyPropertyResult",
@@ -133,12 +140,14 @@ __all__ = [
     "TicketGuard",
     "WebcastChatEvent",
     "WebcastCommonData",
+    "WebcastControlEvent",
     "WebcastFetchResult",
     "WebcastGiftEvent",
     "WebcastLikeEvent",
     "WebcastMemberEvent",
     "WebcastPushFrame",
     "WebcastRoomUserSeqEvent",
+    "WebcastSocialEvent",
     "WebcastUser",
     "check_action_response",
     "config",

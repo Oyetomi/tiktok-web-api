@@ -41,8 +41,16 @@ class NetworkError(TikTokError):
     """Transient transport, TLS, or proxy error after retries were exhausted."""
 
 
+class LiveDisconnected(NetworkError):
+    """The connection to a LIVE stream was lost and could not be restored."""
+
+
 class NotFound(TikTokError):
     """Requested resource (user, video, comment) does not exist."""
+
+
+class NotLive(NotFound):
+    """The user or room is not LIVE right now."""
 
 
 class PrivateAccount(TikTokError):
