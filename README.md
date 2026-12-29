@@ -18,13 +18,20 @@ with Client() as cl:
     comments, _, _ = cl.comments(info.id, count=10)
     results = cl.search("cats")
 
-# 2. Pure-HTTP login (TicketGuard ECDSA P-256 + regional passport discovery)
+# 2. Seamless pure-HTTP QR login (zero password cooldown, zero CAPTCHA, zero browser)
 cl = Client(delay_range=(1.0, 2.5))
-cl.login("you@example.com", "your-password")
+cl.login_qr(save_qr_path="login_qr.png")  # scan with TikTok mobile app
 cl.dump_settings("settings.json")
+
+# Or password / email-code / CDP browser login:
+# cl.login("you@example.com", "your-password")          # pure HTTP + auto real-Chrome/Brave fallback
+# cl.login_email_code("you@example.com", code_handler=...)
+# cl = Client.from_cdp(save_settings="settings.json")
 
 # 3. Reuse saved session + device profile + TicketGuard keypair
 cl = Client.from_settings("settings.json")  # also loads Cookie-Editor session.json
+me = cl.account_info()
+inbox = cl.direct_inbox()
 cl.like(videos[0].id)
 cl.follow(user_id=user.id, sec_user_id=user.sec_uid)
 cl.comment(videos[0].id, "great")
@@ -102,12 +109,14 @@ tiktokrapi/
    └─ upload.py      # 7-step TOS upload pipeline, delete_video, visibility
 ```
 
-## Live verification status (2026-12-28)
+## Live verification status (2026-12-29)
 
 Verified live against TikTok:
-- **Reads (15):** `user_detail`, `user_posts`, `user_reposts`, `user_liked`, `user_playlists`, `user_followers`, `user_following`, `fyp`, `related`, `video_info` (ID or URL), `video_download` (MP4 `ftyp` verified), `comments`, `comment_replies`, `hashtag_detail`, `hashtag_videos`, `music_detail`, `music_videos`, `search`, `search_users`.
-- **Passport / TicketGuard:** `POST /passport/web/region/` (`tt-ticket-guard-result: 0`, regional host discovery) and `POST /passport/web/user/login/` (pure-HTTP `TicketGuard` + `X-Gnarly(body)` + `mix_mode=1` accepted by gateway).
-- **Requires logged-in session to live-verify:** write endpoints (`like`, `follow`, `favorite`, `comment` writes, `upload`), `notifications`, `account_settings`, `direct_relations`, and protobuf DM schema decoding for `direct_inbox_raw`.
+- **Login & Session:** `login_qr` (pure HTTP `new -> scanned -> confirmed`, 22 cookies, `sessionid=True`), `dump_settings` / `from_settings`, `account_info`, `account_settings`, `notifications`, `/passport/web/region/` (`tt-ticket-guard-result: 0`), and pure-HTTP `/passport/web/user/login/` gateway acceptance.
+- **Reads (20):** `user_detail`, `user_posts`, `user_reposts`, `user_liked`, `user_playlists`, `user_followers`, `user_following`, `fyp`, `related`, `video_info` (ID or URL), `video_download` (MP4 `ftyp` verified), `comments`, `comment_replies`, `hashtag_detail`, `hashtag_videos`, `music_detail`, `music_videos`, `search`, `search_users`.
+- **Writes:** `like`, `unlike`, `favorite`, `unfavorite` (`status_code=0`).
+- **Direct Messages (Protobuf IM):** `direct_inbox` (`im-api-sg.tiktok.com/v1/message/get_by_user_combo`, `cmd=204`, `status=0`, `error_desc='OK'`, 2 inboxes decoded).
+- **Implemented, not yet live-exercised on a live write:** `direct_send`, `direct_messages`, `comment` publish/delete, `upload` (7-step TOS pipeline), `login_email_code`.
 
 ## Run tests & lint
 

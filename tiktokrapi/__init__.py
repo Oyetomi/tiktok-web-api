@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import config, exceptions
 from .auth.cdp import harvest_cdp_settings
-from .auth.http_login import IDVChallenge
+from .auth.http_login import IDVChallenge, QRLoginSession
 from .auth.ticketguard import TicketGuard
 from .http import HttpClient
 from .mixins.auth import AuthMixin
@@ -32,6 +32,7 @@ __all__ = [
     "ClientSettings",
     "DeviceProfile",
     "IDVChallenge",
+    "QRLoginSession",
     "TicketGuard",
     "exceptions",
     "config",

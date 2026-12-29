@@ -7,6 +7,8 @@ creds.*.txt
 *.creds
 session.json
 session*.json
+settings.json
+settings*.json
 cookies.json
 cookies*.json
 

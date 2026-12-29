@@ -6,7 +6,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from ..auth.browser_login import browser_login
-from ..auth.http_login import IDVChallenge, http_login
+from ..auth.http_login import (
+    IDVChallenge,
+    QRLoginSession,
+    http_login,
+    login_with_email_code,
+    poll_qr_login,
+    send_email_login_code,
+    start_qr_login,
+)
 from ..auth.ticketguard import TicketGuard
 from ..exceptions import LoginRateLimited
 from ..settings import ClientSettings
@@ -71,6 +79,54 @@ class AuthMixin:
         if self.settings_path:
             self.dump_settings(self.settings_path)
         return {"cookies": len(settings.cookies), "sessionid_present": "sessionid" in settings.cookies}
+
+    def start_qr_login(self) -> QRLoginSession:
+        """Start pure-HTTP QR login (returns `QRLoginSession` with PNG bytes and scan URL)."""
+        return start_qr_login(self)
+
+    def login_qr(
+        self,
+        *,
+        save_qr_path: str | Path | None = None,
+        on_qr: Callable[[QRLoginSession], None] | None = None,
+        on_status: Callable[[str], None] | None = None,
+        timeout: float = 180.0,
+    ) -> dict[str, Any]:
+        """Pure-HTTP QR-code login (zero password cooldown, zero CAPTCHA, zero browser).
+
+        Scan the generated QR code with the TikTok mobile app; once confirmed, cookies
+        (`sessionid`, `sid_tt`, `msToken`) are loaded into this Client and persisted.
+        """
+        qr = start_qr_login(self)
+        if save_qr_path:
+            qr.save_png(save_qr_path)
+        if on_qr:
+            on_qr(qr)
+        return poll_qr_login(self, qr, timeout=timeout, on_status=on_status)
+
+    def login_email_code(
+        self,
+        email: str,
+        *,
+        code_handler: Callable[[str], str] | None = None,
+        otp_poller: IMAPOTPPoller | None = None,
+    ) -> dict[str, Any]:
+        """Passwordless email-code login (`POST /passport/web/email/send_code/` + `code_login/`)."""
+        import time
+
+        sent_ts = time.time()
+        domain, _ = send_email_login_code(self, email)
+        if code_handler is not None:
+            code = code_handler(email)
+        elif otp_poller is not None:
+            code = otp_poller.wait_for_code(timeout=120, since_ts=sent_ts)
+        else:
+            raise ValueError("Provide either code_handler or otp_poller for login_email_code")
+        return login_with_email_code(self, email, code, domain=domain)
+
+    def account_info(self) -> dict[str, Any]:
+        """Fetch logged-in account details via `/passport/web/account/info/`."""
+        return self.http.request("/passport/web/account/info/", from_page="fyp")
 
     def get_settings(self) -> dict[str, Any]:
         """Return full serializable settings dict (cookies, device, IDs, proxy, delay, TicketGuard)."""

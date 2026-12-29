@@ -68,3 +68,17 @@ def test_apk_verified_email_2fa_xor_type_encoding():
     encoded_type = encode_credential("24")
     assert encoded_type == "3731"
     assert decode_credential(encoded_type) == "24"
+
+
+def test_qr_login_session_save_png(tmp_path):
+    from tiktokrapi.auth.http_login import QRLoginSession
+
+    png_bytes = b"\x89PNG\r\n\x1a\nFAKE_QR"
+    qr = QRLoginSession(
+        token="tok_123",
+        qrcode_png=png_bytes,
+        qrcode_url="https://www.tiktok.com/passport/web/scan_index/?token=tok_123",
+        expire_time=1799000000,
+    )
+    out = qr.save_png(tmp_path / "qr.png")
+    assert out.read_bytes() == png_bytes
