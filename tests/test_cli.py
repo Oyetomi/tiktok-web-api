@@ -256,6 +256,80 @@ def test_parser_supports_all_commands():
     assert parser.parse_args(["fyp", "--count", "4"]).count == 4
     assert parser.parse_args(["inbox", "--limit", "10", "--json"]).limit == 10
     assert parser.parse_args(["--no-color", "search", "food"]).no_color is True
+    assert parser.parse_args(["login"]).login_method is None
+    assert parser.parse_args(["login", "qr", "--timeout", "60"]).timeout == 60.0
+    assert parser.parse_args(["login", "password", "me@x.com", "--method", "http"]).method == "http"
+    assert parser.parse_args(["login", "email", "me@x.com"]).email == "me@x.com"
+    assert parser.parse_args(["login", "session", "sid123"]).sessionid == "sid123"
+    assert parser.parse_args(["login", "cdp", "--cdp-url", "http://127.0.0.1:9333"]).cdp_url == "http://127.0.0.1:9333"
+    assert parser.parse_args(["login-qr"]).command == "login-qr"
+
+
+def test_login_interactive_picker_and_auto_save(monkeypatch, tmp_path, capsys):
+    from tiktokrapi import cli
+
+    saved_calls: list[tuple[str, str]] = []
+
+    class FakeClient:
+        def __init__(self, proxy=None):
+            self.proxy = proxy
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+        def login_qr(self, *, on_qr=None, on_status=None, timeout=180.0):
+            if on_status:
+                on_status("new")
+                on_status("new")
+                on_status("scanned")
+                on_status("confirmed")
+            return {"status": "confirmed"}
+
+        def login_by_sessionid(self, sid: str):
+            saved_calls.append(("sessionid", sid))
+            return {"message": "success"}
+
+        def dump_settings(self, path):
+            p = Path(path)
+            p.write_text('{"cookies":{"sessionid":"abc"}}')
+            saved_calls.append(("dump", str(p)))
+            return p
+
+        def account_info(self):
+            return {"data": {"username": "tester"}}
+
+    monkeypatch.setattr(cli, "Client", FakeClient)
+
+    # Interactive menu -> select 1 (QR) -> auto-saves to target path
+    out1 = tmp_path / "qr_settings.json"
+    inputs = iter(["1"])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(inputs))
+    rc = cli.main(["--no-color", "--settings", str(out1), "login"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "session saves automatically" in out
+    assert "[recommended]" in out
+    assert "[waiting]" in out
+    assert out.count("[waiting]") == 1
+    assert "Logged in as @tester" in out
+    assert out1.exists()
+
+    # Direct shortcut: `tiktokrapi login qr --save <path>` skips menu
+    out2 = tmp_path / "direct_qr.json"
+    rc2 = cli.main(["--no-color", "login", "qr", "--save", str(out2)])
+    assert rc2 == 0
+    assert out2.exists()
+
+    # Direct shortcut: `tiktokrapi login session` prompts masked & auto-saves
+    out3 = tmp_path / "sid_settings.json"
+    monkeypatch.setattr(cli.getpass, "getpass", lambda _prompt="": "my_secret_sid")
+    rc3 = cli.main(["--no-color", "login", "session", "--save", str(out3)])
+    assert rc3 == 0
+    assert ("sessionid", "my_secret_sid") in saved_calls
+    assert out3.exists()
 
 
 def test_main_handles_tiktok_error_cleanly(monkeypatch, capsys):

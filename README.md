@@ -275,7 +275,12 @@ if messages:
 ## Command Line
 
 ```bash
-tiktokrapi login-qr                         # scan a QR code, save settings.json
+tiktokrapi login                            # interactive menu (qr, password, email, session, cdp)
+tiktokrapi login qr                         # scan a QR code, auto-save settings.json
+tiktokrapi login password                   # email/username + password (HTTP + browser fallback)
+tiktokrapi login email                      # passwordless 6-digit email code
+tiktokrapi login session                    # verify & save an existing sessionid cookie
+tiktokrapi login cdp                        # import session from running Chrome/Brave (CDP)
 tiktokrapi me                               # your logged-in profile (--json for raw JSON)
 tiktokrapi user khaby.lame --posts 5        # profile and latest posts
 tiktokrapi video <id-or-url>                # detailed post metadata, sound, tags, subtitles
@@ -291,7 +296,7 @@ tiktokrapi transcript <id-or-url>           # print a transcript (--vtt for time
 tiktokrapi music <music-id> --out .         # save an MP3
 ```
 
-`me`, `user`, `video`, `comments`, `search`, `hashtag`, `fyp`, and `inbox` accept `--json`. Colors disable automatically when output is piped or `NO_COLOR` is set. Global options go before the command:
+Every `login` option saves the session automatically to `settings.json` (override with `--save <path>` or global `--settings <path>`). `login-qr` remains available as an alias for `login qr`. `me`, `user`, `video`, `comments`, `search`, `hashtag`, `fyp`, and `inbox` accept `--json`. Colors disable automatically when output is piped or `NO_COLOR` is set. Global options go before the command:
 
 ```bash
 tiktokrapi --settings account1.json --proxy http://user:pass@host:port --no-color me

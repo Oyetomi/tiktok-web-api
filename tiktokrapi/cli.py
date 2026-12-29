@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import platform
@@ -19,6 +20,33 @@ from .mixins.feed import parse_webvtt_transcript
 from .types import Comment, Music, User, Video
 
 _SEP = "  ·  "
+
+_LOGIN_MENU: tuple[tuple[str, str, str, str], ...] = (
+    ("1", "qr", "Scan a QR code with the TikTok mobile app", "recommended"),
+    ("2", "password", "Email or username + password (HTTP with browser fallback)", ""),
+    ("3", "email", "Passwordless 6-digit email verification code", ""),
+    ("4", "session", "Paste an existing sessionid cookie", ""),
+    ("5", "cdp", "Import an already logged-in Chrome/Brave session (CDP)", ""),
+)
+
+_LOGIN_CHOICE_MAP: dict[str, str] = {
+    "": "qr",
+    "1": "qr",
+    "qr": "qr",
+    "2": "password",
+    "password": "password",
+    "pass": "password",
+    "3": "email",
+    "email": "email",
+    "code": "email",
+    "4": "session",
+    "session": "session",
+    "sessionid": "session",
+    "5": "cdp",
+    "cdp": "cdp",
+    "browser": "cdp",
+    "chrome": "cdp",
+}
 
 _QR_STATUS_LABELS: dict[str, tuple[str, str]] = {
     "new": ("waiting", "Waiting for QR scan in the TikTok mobile app…"),
@@ -514,10 +542,49 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_qr = sub.add_parser("login-qr", help="Pure-HTTP QR-code login (saves settings.json)")
+    p_login = sub.add_parser(
+        "login",
+        help="Log into TikTok (interactive picker, or: login qr|password|email|session|cdp)",
+    )
+    p_login.add_argument(
+        "--save",
+        default=None,
+        help="Path to save session settings JSON (defaults to --settings / settings.json)",
+    )
+    login_sub = p_login.add_subparsers(dest="login_method", required=False)
+
+    p_l_qr = login_sub.add_parser("qr", help="Pure-HTTP QR-code login (recommended)")
+    p_l_qr.add_argument("--qr-out", default="tiktok_login_qr.png", help="Where to save QR PNG")
+    p_l_qr.add_argument("--no-open", action="store_true", help="Do not auto-open the QR PNG")
+    p_l_qr.add_argument("--timeout", type=float, default=180.0, help="Poll timeout in seconds")
+    p_l_qr.add_argument("--save", dest="save_sub", default=None, help="Path to save settings JSON")
+
+    p_l_pw = login_sub.add_parser("password", help="Username/email + password login")
+    p_l_pw.add_argument("username", nargs="?", default=None, help="Email or username (prompts if omitted)")
+    p_l_pw.add_argument(
+        "--method",
+        choices=("auto", "http", "browser"),
+        default="auto",
+        help="Login transport: auto (HTTP with browser fallback), http, or browser",
+    )
+    p_l_pw.add_argument("--save", dest="save_sub", default=None, help="Path to save settings JSON")
+
+    p_l_email = login_sub.add_parser("email", help="Passwordless email verification-code login")
+    p_l_email.add_argument("email", nargs="?", default=None, help="Email address (prompts if omitted)")
+    p_l_email.add_argument("--save", dest="save_sub", default=None, help="Path to save settings JSON")
+
+    p_l_sid = login_sub.add_parser("session", help="Authenticate using an existing sessionid cookie")
+    p_l_sid.add_argument("sessionid", nargs="?", default=None, help="sessionid cookie (prompts masked if omitted)")
+    p_l_sid.add_argument("--save", dest="save_sub", default=None, help="Path to save settings JSON")
+
+    p_l_cdp = login_sub.add_parser("cdp", help="Import cookies from a running Chrome/Brave CDP session")
+    p_l_cdp.add_argument("--cdp-url", default="http://127.0.0.1:9222", help="Chrome/Brave remote debugging URL")
+    p_l_cdp.add_argument("--save", dest="save_sub", default=None, help="Path to save settings JSON")
+
+    p_qr = sub.add_parser("login-qr", help="Alias for `tiktokrapi login qr`")
     p_qr.add_argument("--qr-out", default="tiktok_login_qr.png", help="Where to save QR PNG")
     p_qr.add_argument("--no-open", action="store_true", help="Do not auto-open the QR PNG")
-    p_qr.add_argument("--timeout", type=float, default=120.0, help="Poll timeout in seconds")
+    p_qr.add_argument("--timeout", type=float, default=180.0, help="Poll timeout in seconds")
 
     p_me = sub.add_parser("me", help="Show logged-in account profile")
     p_me.add_argument("--json", action="store_true", dest="as_json", help="Output structured JSON")
@@ -577,41 +644,218 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _prompt_login_method(settings_path: str, style: _Style, width: int) -> str:
+    print(
+        _format_header("Login", f"session saves automatically to {settings_path}", style, width),
+        flush=True,
+    )
+    for num, name, desc, badge in _LOGIN_MENU:
+        tag = f"  {style.bold_green(f'[{badge}]')}" if badge else ""
+        print(f"  {style.bold(num + '.')} {style.bold_cyan(f'{name:<9}')} {desc}{tag}", flush=True)
+    print()
+    while True:
+        raw = input("Choose method [1-5, default 1]: ").strip().lower()
+        chosen = _LOGIN_CHOICE_MAP.get(raw)
+        if chosen:
+            return chosen
+        print(style.yellow("  Enter a number 1-5 or a method name (qr, password, email, session, cdp)."))
+
+
+def _finish_login(cl: Client, settings_path: str, style: _Style) -> None:
+    saved = cl.dump_settings(settings_path)
+    uname = "?"
+    try:
+        info = cl.account_info().get("data") or {}
+        uname = info.get("username") or "?"
+    except Exception:
+        pass
+    print(f"\n{style.bold_green('✓')} Logged in as {style.bold_cyan(f'@{uname}')}")
+    print(f"  {style.dim('Saved session ->')} {saved}")
+
+
+def _do_login_qr(
+    *,
+    settings_path: str,
+    proxy: str | None,
+    qr_out: str,
+    no_open: bool,
+    timeout: float,
+    style: _Style,
+    width: int,
+) -> int:
+    print(_format_header("QR Login", "scan with the TikTok mobile app", style, width), flush=True)
+    last_status: list[str | None] = [None]
+
+    with Client(proxy=proxy) as cl:
+        def _on_qr(qr) -> None:
+            p = qr.save_png(qr_out)
+            print(f"  {style.bold('QR file')}  {p}", flush=True)
+            if not no_open and platform.system() == "Darwin":
+                subprocess.run(["open", str(p)], check=False)
+
+        def _on_status(status: str) -> None:
+            if status == last_status[0]:
+                return
+            last_status[0] = status
+            tag, msg = _QR_STATUS_LABELS.get(status, (status, status))
+            badge = (
+                style.bold_green(f"[{tag}]")
+                if status == "confirmed"
+                else style.yellow(f"[{tag}]")
+                if status == "scanned"
+                else style.red(f"[{tag}]")
+                if status in ("expired", "refused")
+                else style.cyan(f"[{tag}]")
+            )
+            print(f"  {badge} {msg}", flush=True)
+
+        cl.login_qr(on_qr=_on_qr, on_status=_on_status, timeout=timeout)
+        _finish_login(cl, settings_path, style)
+    return 0
+
+
+def _do_login_password(
+    *,
+    settings_path: str,
+    proxy: str | None,
+    username: str | None,
+    method: str,
+    style: _Style,
+    width: int,
+) -> int:
+    print(_format_header("Password Login", f"transport: {method}", style, width), flush=True)
+    user = (username or "").strip() or input("Email or username: ").strip()
+    if not user:
+        raise exceptions.LoginError("Username or email is required")
+    pwd = getpass.getpass("Password: ")
+    if not pwd:
+        raise exceptions.LoginError("Password is required")
+
+    with Client(proxy=proxy) as cl:
+        cl.login(
+            user,
+            pwd,
+            method=method,  # type: ignore[arg-type]
+            verification_code_handler=lambda _: input("Verification code (email/2FA): ").strip(),
+        )
+        _finish_login(cl, settings_path, style)
+    return 0
+
+
+def _do_login_email(
+    *,
+    settings_path: str,
+    proxy: str | None,
+    email: str | None,
+    style: _Style,
+    width: int,
+) -> int:
+    print(_format_header("Email Code Login", "passwordless 6-digit code", style, width), flush=True)
+    addr = (email or "").strip() or input("Email address: ").strip()
+    if not addr:
+        raise exceptions.LoginError("Email address is required")
+
+    with Client(proxy=proxy) as cl:
+        cl.login_email_code(
+            addr,
+            code_handler=lambda target: input(f"Enter 6-digit code sent to {target}: ").strip(),
+        )
+        _finish_login(cl, settings_path, style)
+    return 0
+
+
+def _do_login_session(
+    *,
+    settings_path: str,
+    proxy: str | None,
+    sessionid: str | None,
+    style: _Style,
+    width: int,
+) -> int:
+    print(_format_header("Session ID Login", "verify and save sessionid cookie", style, width), flush=True)
+    sid = (sessionid or "").strip() or getpass.getpass("sessionid cookie: ").strip()
+    if not sid:
+        raise exceptions.AuthError("sessionid cannot be empty")
+
+    with Client(proxy=proxy) as cl:
+        cl.login_by_sessionid(sid)
+        _finish_login(cl, settings_path, style)
+    return 0
+
+
+def _do_login_cdp(
+    *,
+    settings_path: str,
+    proxy: str | None,
+    cdp_url: str,
+    style: _Style,
+    width: int,
+) -> int:
+    print(_format_header("Browser CDP Login", cdp_url, style, width), flush=True)
+    with Client.from_cdp(cdp_url, save_settings=settings_path, proxy=proxy) as cl:
+        _finish_login(cl, settings_path, style)
+    return 0
+
+
 def _run(args: argparse.Namespace, style: _Style, width: int) -> int:
     if args.command == "login-qr":
-        print(_format_header("QR Login", "scan with the TikTok mobile app", style, width), flush=True)
-        last_status: list[str | None] = [None]
+        return _do_login_qr(
+            settings_path=args.settings,
+            proxy=args.proxy,
+            qr_out=args.qr_out,
+            no_open=args.no_open,
+            timeout=args.timeout,
+            style=style,
+            width=width,
+        )
 
-        with Client(proxy=args.proxy) as cl:
-            def _on_qr(qr) -> None:
-                p = qr.save_png(args.qr_out)
-                print(f"  {style.bold('QR file')}  {p}", flush=True)
-                if not args.no_open and platform.system() == "Darwin":
-                    subprocess.run(["open", str(p)], check=False)
-
-            def _on_status(status: str) -> None:
-                if status == last_status[0]:
-                    return
-                last_status[0] = status
-                tag, msg = _QR_STATUS_LABELS.get(status, (status, status))
-                badge = (
-                    style.bold_green(f"[{tag}]")
-                    if status == "confirmed"
-                    else style.yellow(f"[{tag}]")
-                    if status == "scanned"
-                    else style.red(f"[{tag}]")
-                    if status in ("expired", "refused")
-                    else style.cyan(f"[{tag}]")
-                )
-                print(f"  {badge} {msg}", flush=True)
-
-            cl.login_qr(on_qr=_on_qr, on_status=_on_status, timeout=args.timeout)
-            cl.dump_settings(args.settings)
-            info = cl.account_info().get("data") or {}
-            uname = info.get("username") or "?"
-            print(f"\n{style.bold_green('✓')} Logged in as {style.bold_cyan(f'@{uname}')}")
-            print(f"  {style.dim('Saved session ->')} {args.settings}")
-        return 0
+    if args.command == "login":
+        save_path = getattr(args, "save_sub", None) or getattr(args, "save", None) or args.settings
+        method = args.login_method or _prompt_login_method(save_path, style, width)
+        if method == "qr":
+            return _do_login_qr(
+                settings_path=save_path,
+                proxy=args.proxy,
+                qr_out=getattr(args, "qr_out", "tiktok_login_qr.png"),
+                no_open=getattr(args, "no_open", False),
+                timeout=getattr(args, "timeout", 180.0),
+                style=style,
+                width=width,
+            )
+        if method == "password":
+            return _do_login_password(
+                settings_path=save_path,
+                proxy=args.proxy,
+                username=getattr(args, "username", None),
+                method=getattr(args, "method", "auto"),
+                style=style,
+                width=width,
+            )
+        if method == "email":
+            return _do_login_email(
+                settings_path=save_path,
+                proxy=args.proxy,
+                email=getattr(args, "email", None),
+                style=style,
+                width=width,
+            )
+        if method == "session":
+            return _do_login_session(
+                settings_path=save_path,
+                proxy=args.proxy,
+                sessionid=getattr(args, "sessionid", None),
+                style=style,
+                width=width,
+            )
+        if method == "cdp":
+            return _do_login_cdp(
+                settings_path=save_path,
+                proxy=args.proxy,
+                cdp_url=getattr(args, "cdp_url", "http://127.0.0.1:9222"),
+                style=style,
+                width=width,
+            )
+        raise exceptions.LoginError(f"Unknown login method: {method}")
 
     with _open_client(args.settings, args.proxy) as cl:
         if args.command == "me":
@@ -856,6 +1100,9 @@ def main(argv: list[str] | None = None) -> int:
     width = _term_width()
     try:
         return _run(args, style, width)
+    except (KeyboardInterrupt, EOFError):
+        print("\nCancelled.", file=sys.stderr)
+        return 130
     except exceptions.TikTokError as exc:
         err_style = _Style(enabled=not args.no_color and os.environ.get("NO_COLOR") is None and sys.stderr.isatty())
         print(f"{err_style.red('error:')} {exc}", file=sys.stderr)
