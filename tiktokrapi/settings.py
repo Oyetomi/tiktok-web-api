@@ -54,6 +54,44 @@ class DeviceProfile(BaseModel):
         )
 
     @classmethod
+    def desktop_windows(cls) -> DeviceProfile:
+        return cls(
+            ua=(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ),
+            os="windows",
+            device_platform="web_pc",
+            browser_platform="Win32",
+            browser_version=(
+                "5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ),
+            screen_width=1920,
+            screen_height=1080,
+            impersonate="chrome131",
+        )
+
+    @classmethod
+    def desktop_linux(cls) -> DeviceProfile:
+        return cls(
+            ua=(
+                "Mozilla/5.0 (X11; Linux x86_64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ),
+            os="linux",
+            device_platform="web_pc",
+            browser_platform="Linux x86_64",
+            browser_version=(
+                "5.0 (X11; Linux x86_64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ),
+            screen_width=1920,
+            screen_height=1080,
+            impersonate="chrome131",
+        )
+
+    @classmethod
     def mobile_android(cls) -> DeviceProfile:
         return cls(
             ua=(
@@ -72,6 +110,25 @@ class DeviceProfile(BaseModel):
             impersonate="chrome131",
         )
 
+    @classmethod
+    def mobile_ios(cls) -> DeviceProfile:
+        return cls(
+            ua=(
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) "
+                "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
+            ),
+            os="ios",
+            device_platform="web_mobile",
+            browser_platform="iPhone",
+            browser_version=(
+                "5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) "
+                "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
+            ),
+            screen_width=393,
+            screen_height=852,
+            impersonate="safari17_2_ios",
+        )
+
 
 class ClientSettings(BaseModel):
     """Serializable per-account client state (instagrapi-style settings.json)."""
@@ -86,6 +143,7 @@ class ClientSettings(BaseModel):
     odin_id: str = ""
     proxy: str | None = None
     delay_range: tuple[float, float] | None = None
+    im_host: str = "im-api-sg.tiktok.com"
     ticket_guard_private_key_pem: str | None = None
     ticket_guard_ticket: str = ""
     ticket_guard_ts_sign: str = ""

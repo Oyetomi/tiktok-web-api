@@ -19,18 +19,21 @@ Web API automation is fragile: TikTok can change endpoints, signatures, and rate
 * Login by QR code, password, email code, `sessionid`, or an already logged-in Chrome/Brave session
 * Email 2FA through a callback or an IMAP inbox poller
 * One `settings.json` per account, holding cookies, device profile, and signing keys
-* Typed `User`, `Video`, `Comment`, and `Music` models
-* `iter_*` methods that handle pagination for you
+* Typed `User`, `Video`, `Comment`, `Music`, `HashtagDetail`, `Playlist`, `ExploreCategory`, `SearchSuggestion`, and `LiveRoom` models with defensive coercion
+* `iter_*` auto-paginators with stuck-cursor and deduplication guards
+* Automatic HTML hydration fallbacks for `user_detail()` and `video_info()`, plus `/api/creator/item_list/` fallback for `user_posts()`
+* Explore categories and feeds, playlist listings and playlist videos, search autocomplete, and TikTok LIVE room lookup / search
 * Accepts `@username`, `#hashtag`, full video URLs, and `vm.tiktok.com` short links
-* Video, sound, and photo-carousel downloads
+* Atomic streaming video, sound, and photo-carousel downloads (plus batch downloads with `--archive`)
 * Subtitles and plain-text transcripts
-* Video upload with visibility, scheduling, and comment/duet/stitch controls
+* Disk-streamed video upload with auto hashtag/mention extraction, visibility, scheduling, and comment/duet/stitch controls
 * Likes, follows, favorites, comments, and direct messages
-* Per-client proxy, locale, device profile, and request pacing
-* Proxy pools, rate-limit retries, pluggable session storage, and request plugins
-* `AsyncClient` for asyncio applications
+* Per-client proxy, locale, device profiles (Mac, Windows, Linux, Android, iOS), and request pacing
+* Proxy pools, 429/5xx/network retries, centralized `handle_exception` recovery, pluggable session storage, `RateLimiterPlugin`, `DebugRecorderPlugin`, and `HttpSigner`
+* Composable `client.services` (`users`, `feeds`, `comments`, `interact`, `search`, `hashtags`, `music`, `direct`, `live`) backed by shared Sans-I/O `endpoints/`
+* Native `AsyncClient` powered directly by `curl_cffi.requests.AsyncSession`
 * Automatic `msToken` rotation, with one refresh and retry when a request is rejected
-* A `tiktokrapi` command-line tool
+* A full `tiktokrapi` command-line tool (browse, save/batch download, actions, upload, DM, and `doctor`)
 
 ## Installation
 
@@ -281,22 +284,34 @@ Run `tiktokrapi` on its own to see every command.
 tiktokrapi user khaby.lame --posts 5        # a profile and its newest posts
 tiktokrapi video <link>                     # details of a post
 tiktokrapi comments <link> --replies        # comments with their first replies
-tiktokrapi search "street food" --count 20  # find videos
-tiktokrapi search khaby --users             # find accounts
+tiktokrapi search "street food" --count 20  # find videos (--users, --live, or --suggest)
 tiktokrapi hashtag streetfood               # videos for a hashtag
 tiktokrapi fyp                              # the For You feed
+tiktokrapi explore --category Comedy        # Explore feed (--categories lists all 21)
+tiktokrapi live --search gaming             # search active LIVE streams (or pass @username / room_id)
+tiktokrapi playlist @zachking               # list a user's playlists (or pass a playlist ID for videos)
+tiktokrapi followers khaby.lame --count 20  # also: following, liked, reposts, saved, following-feed, related
 
-# Save
+# Save & batch download
 tiktokrapi download <link> --out videos     # a video as MP4
+tiktokrapi download --user @khaby.lame --count 20 --out videos --archive seen.txt
 tiktokrapi photo <link> --audio             # carousel photos and their sound
-tiktokrapi music <id>                       # a sound as MP3
+tiktokrapi music <id>                       # a sound as MP3 (add --videos to list posts)
 tiktokrapi transcript <link>                # what is said (--vtt keeps the timestamps)
 
+# Actions (requires login)
+tiktokrapi like <link>                      # --undo to unlike (also: favorite, follow)
+tiktokrapi comment <link> "Nice!"           # --reply-to <cid> for replies
+tiktokrapi upload clip.mp4 --caption "Hi #fyp" --auto-tags --visibility private
+tiktokrapi visibility <link> friends        # public | friends | private (also: delete <link>)
+tiktokrapi dm send <conv_id> "Hi" --short-id 12345
+
 # Your account
-tiktokrapi login                            # choose how to log in
-tiktokrapi login qr                         # or go straight to one: qr, password, email, session, cdp
+tiktokrapi login                            # choose how to log in (qr, password, email, session, cdp)
 tiktokrapi me                               # your profile
 tiktokrapi inbox                            # recent direct messages
+tiktokrapi notifications                    # recent account notifications
+tiktokrapi doctor --online                  # check Node.js, signer health, and session validity
 ```
 
 `<link>` can be a full link, a `vm.tiktok.com` short link, or a post ID.
@@ -519,7 +534,7 @@ To use Redis, a database, or anything else, pass an object with `load()`, which 
 
 ## Async Client
 
-`AsyncClient` has the same methods as `Client`. Await normal methods and use `async for` with the `iter_*` methods:
+`AsyncClient` runs natively on `curl_cffi.requests.AsyncSession` using the same Sans-I/O `endpoints/` specs and `AsyncServiceRegistry` (`cl.services`) as `Client`. Prefer `await AsyncClient.create(...)` or `await AsyncClient.from_settings_async(...)` so signer startup and session warmup do not block the event loop:
 
 ```python
 import asyncio
@@ -528,7 +543,7 @@ from tiktokrapi import AsyncClient
 
 
 async def main():
-    async with AsyncClient(delay_range=(1.0, 2.5)) as cl:
+    async with await AsyncClient.from_settings_async("settings.json", delay_range=(1.0, 2.0)) as cl:
         user = await cl.user_detail(unique_id="khaby.lame")
         async for video in cl.iter_user_posts(user.sec_uid, amount=10):
             print(video.url)
@@ -536,8 +551,6 @@ async def main():
 
 asyncio.run(main())
 ```
-
-It runs the regular client in worker threads, so calls do not block the event loop. Creating the client does block briefly, while the signer starts and the session warms up.
 
 ## Plugins
 
@@ -567,23 +580,28 @@ The available hooks are `on_attach`, `on_detach`, `before_request`, `after_respo
 
 ```
 tiktokrapi/
-├── __init__.py      Client: combines the mixins and manages setup
-├── http.py          curl_cffi session, token rotation, retry, pacing
-├── async_client.py  AsyncClient wrapper
-├── plugins.py       Plugin, ProxyPool, and session stores
-├── settings.py      DeviceProfile and ClientSettings
-├── types.py         Pydantic models
-├── extractors.py    Raw JSON to models
-├── im_proto.py      Protobuf encoding for direct messages
-├── exceptions.py    Error hierarchy
-├── cli.py           Command-line tool
-├── _ui.py           Terminal output for the command-line tool
-├── auth/            QR, password, email-code, and browser login
-├── signer/          Python bridge to the Node.js signing process
-└── mixins/          One module per API area (user, feed, search, ...)
+├── __init__.py      Client facade (flat instagrapi-style methods + client.services)
+├── async_client.py  Native AsyncClient backed by AsyncHttpClient + AsyncServiceRegistry
+├── http.py          Sync curl_cffi transport, retries, streaming downloads, plugin hooks
+├── async_http.py    Native async curl_cffi.AsyncSession transport
+├── endpoints/       Pure Sans-I/O request builders and response parsers (no I/O)
+├── services/        Composable dependency-injected sync & async domain services
+├── pagination.py    Shared sync & async paginators with stuck-cursor and dedupe guards
+├── cache.py         Bounded thread-safe LRU+TTL cache
+├── plugins.py       Plugin, RateLimiterPlugin, DebugRecorderPlugin, ProxyPool, SessionStore
+├── settings.py      DeviceProfile presets (Mac/Win/Linux/Android/iOS) and ClientSettings
+├── types.py         Defensive Pydantic v2 models
+├── extractors.py    Raw JSON & HTML hydration adapters
+├── im_proto.py      Zero-dependency ByteDance IM protobuf codec (all tags verified from APK)
+├── webcast_proto.py Zero-dependency TikTok LIVE Webcast protobuf decoder (verified from APK)
+├── exceptions.py    Error hierarchy (AuthError, ActionBlocked, PrivateAccount, ...)
+├── cli.py / _ui.py  Command-line tool and terminal UI
+├── auth/            QR, password, email-code, TOTP/email 2FA, and browser/CDP login
+├── signer/          Resilient Node.js signer (timeouts, auto-restart) + HttpSigner
+└── mixins/          Backward-compatible flat-method mixins delegating to endpoints/
 ```
 
-Each API call is built from the device profile, signed with `X-Bogus` and `X-Gnarly` by a long-running Node.js process, and sent with a Chrome TLS fingerprint. If TikTok answers with an empty body, the client refreshes its `msToken` and retries once.
+Each API call is built from the device profile, signed with `X-Bogus` and `X-Gnarly` by a long-running Node.js process (or a pluggable `HttpSigner`), and sent with a Chrome TLS fingerprint. If TikTok answers with an empty body, the client refreshes its `msToken` and retries once; `user_detail()` and `video_info()` automatically fall back to HTML hydration if TikTok soft-rejects the JSON endpoint.
 
 ## Live Verification Status
 
@@ -591,16 +609,16 @@ Last checked against TikTok on **2026-12-29**.
 
 | Area | Verified live |
 |---|---|
-| Session | `login_qr`, settings save and load, `account_info`, `account_settings`, `notifications` |
-| Users | `user_detail`, `user_posts`, `user_reposts`, `user_liked`, `user_playlists`, `user_followers`, `user_following`, `user_stories` |
-| Videos | `fyp`, `related`, `video_info`, `video_download`, `photo_download`, `video_subtitles`, `video_transcript` |
-| Discovery | `search`, `search_videos`, `search_users`, `search_users_typed`, `hashtag_detail`, `hashtag_videos`, `music_detail`, `music_videos`, `music_download` |
+| Session | `login_qr`, `is_session_valid`, settings save and load, `account_info`, `account_settings`, `notifications`, `notification_counts` |
+| Users & Playlists | `user_detail` (including HTML hydration fallback), `me`, `user_posts` (including `/api/creator/item_list/` fallback), `user_reposts` (including `/tiktok/v1/upvote/item/list` fallback), `user_upvotes`, `video_reposters`, `user_liked`, `user_saved`, `user_playlists`, `user_playlists_typed`, `playlist_videos`, `user_followers`, `user_following`, `user_stories` |
+| Videos & Feeds | `fyp`, `preload`, `following_feed`, `related`, `explore_categories`, `explore`, `video_info` (including HTML hydration fallback), `video_download` (sync & async streaming), `photo_download`, `video_subtitles`, `video_transcript` |
+| Discovery & LIVE | `search`, `search_videos`, `search_users`, `search_users_typed`, `search_suggest`, `search_live`, `live_user_room`, `is_user_live`, `live_room_info`, `live_rooms_info`, `live_check_alive`, `live_gift_list`, `live_poll_messages`, `iter_live_events`, `stream_live_events` (WebSocket `PushFrame` + gzip + ACK/HB), `hashtag_detail`, `hashtag_info`, `hashtag_videos`, `music_detail`, `music_videos`, `music_download` |
 | Comments | `comments`, `comment_replies`, `comment`, `comment_like`, `comment_unlike`, `comment_delete` |
 | Actions | `like`, `unlike`, `follow`, `unfollow`, `favorite`, `unfavorite`, `upload`, `delete_video` |
-| Messages | `direct_inbox` |
-| Client | `AsyncClient` reads and iterators, plugins, `FileSessionStore` |
+| Messages | `direct_inbox` (`cmd=204`), `direct_conversations` (`cmd=2006`) |
+| Client | Native `AsyncClient` (`curl_cffi.AsyncSession`) reads, iterators, and streaming download; `ServiceRegistry`/`AsyncServiceRegistry`; plugins; `FileSessionStore` |
 
-**Not yet confirmed end to end:** password login (TikTok's login gateway accepts the request, but a full login is unconfirmed), `login_email_code`, `login_by_sessionid`, `comment_reply`, `direct_send`, `direct_messages`, `direct_relations`, `visibility`, `user_saved`, `following_feed`, `preload`, and `ProxyPool` (unit-tested only).
+**Verified against `tiktok-48-4-2.apk` & unit-tested (not yet mutated or confirmed live on web):** `direct_send` (`cmd=100`), `direct_messages` (`cmd=301`), `direct_conversation_info` (`cmd=608`), `direct_create_conversation` (`cmd=609`), `direct_mark_read` (`cmd=604`), `direct_delete_conversation` (`cmd=603`), `direct_delete_message` (`cmd=701`), `direct_recall_message` (`cmd=702`), `direct_react` (`cmd=705`), `direct_typing` (`cmd=411`), `repost`/`unrepost`, `live_send_chat`, password login, `login_email_code`, `login_by_sessionid`, `comment_reply`, `direct_relations` (returned `status_code=4`), `visibility`, and `ProxyPool`.
 
 ## Development
 

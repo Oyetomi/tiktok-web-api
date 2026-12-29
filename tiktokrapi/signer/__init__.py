@@ -1,13 +1,18 @@
-"""Node signer subprocess. Long-lived, JSON-RPC over stdin/stdout."""
+"""Node signer subprocess (with RPC timeouts, auto-restart, and dynamic counters) + HttpSigner."""
 from __future__ import annotations
 
 import atexit
+import contextlib
 import json
 import os
+import queue
+import random
 import subprocess
 import threading
 from pathlib import Path
 from typing import Any
+
+from curl_cffi import requests as curl_requests
 
 from ..exceptions import SignerError
 
@@ -21,24 +26,75 @@ class Signer:
     Spawns one Node subprocess that loads the XBogus + XGnarly bundles once,
     then signs URLs on demand via JSON-RPC over stdin/stdout.
 
-    Thread-safe via internal lock.
+    Thread-safe via internal lock, with cross-platform RPC timeouts, automatic
+    subprocess restart on crash, and realistic per-session incrementing counters.
     """
 
-    def __init__(self, ua: str, node_path: str = "node", startup_timeout: float = 8.0):
+    def __init__(
+        self,
+        ua: str,
+        node_path: str = "node",
+        startup_timeout: float = 8.0,
+        rpc_timeout: float = 10.0,
+        auto_restart: bool = True,
+    ):
         self.ua = ua
+        self._node_path = node_path
+        self._startup_timeout = float(startup_timeout)
+        self._rpc_timeout = float(rpc_timeout)
+        self._auto_restart = bool(auto_restart)
         self._lock = threading.Lock()
         self._next_id = 0
-        self._proc: subprocess.Popen | None = None
-        self._spawn(node_path, startup_timeout)
+        self._closed = False
+        self._proc: subprocess.Popen[str] | None = None
+        self._out_q: queue.Queue[str | None] = queue.Queue()
+
+        # Monotonic per-session request counters (incremented on each sign() call)
+        base_xhr = random.randint(20, 80)
+        base_fetch = random.randint(15, 60)
+        self._counters: dict[str, int] = {
+            "totalXHRRequests": base_xhr,
+            "totalFetchRequests": base_fetch,
+            "interceptedXHRRequests": max(1, base_xhr // 3),
+            "interceptedFetchRequests": max(1, base_fetch // 2),
+        }
+
+        self._spawn_locked()
         atexit.register(self.close)
 
-    def _spawn(self, node_path: str, timeout: float) -> None:
+    @staticmethod
+    def _reader_loop(stream: Any, out_q: queue.Queue[str | None]) -> None:
+        try:
+            for line in stream:
+                out_q.put(line)
+        except Exception:
+            pass
+        finally:
+            out_q.put(None)
+
+    def _kill_proc_locked(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        with contextlib.suppress(Exception):
+            if proc.stdin:
+                proc.stdin.close()
+        if proc.poll() is None:
+            with contextlib.suppress(Exception):
+                proc.wait(timeout=1.0)
+            if proc.poll() is None:
+                with contextlib.suppress(Exception):
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+
+    def _spawn_locked(self) -> None:
         if not WORKER.exists():
             raise SignerError(f"worker.mjs missing at {WORKER}")
         env = {**os.environ, "NODE_NO_WARNINGS": "1"}
         try:
-            self._proc = subprocess.Popen(
-                [node_path, str(WORKER)],
+            proc = subprocess.Popen(
+                [self._node_path, str(WORKER)],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -48,30 +104,122 @@ class Signer:
             )
         except FileNotFoundError as e:
             raise SignerError(
-                f"`{node_path}` not found. Install Node.js >= 18: brew install node"
+                f"`{self._node_path}` not found. Install Node.js >= 20.19: brew install node"
             ) from e
 
-        # Wait for ready signal
-        line = self._proc.stdout.readline()
+        out_q: queue.Queue[str | None] = queue.Queue()
+        reader = threading.Thread(
+            target=self._reader_loop, args=(proc.stdout, out_q), daemon=True
+        )
+        reader.start()
+
+        self._proc = proc
+        self._out_q = out_q
+
+        try:
+            line = out_q.get(timeout=self._startup_timeout)
+        except queue.Empty as e:
+            self._kill_proc_locked()
+            raise SignerError(
+                f"signer did not become ready within {self._startup_timeout}s"
+            ) from e
+
         if not line:
-            err = self._proc.stderr.read()
+            err = ""
+            if proc.stderr:
+                with contextlib.suppress(Exception):
+                    err = proc.stderr.read()
+            self._kill_proc_locked()
             raise SignerError(f"signer did not start. stderr: {err}")
-        msg = json.loads(line)
+
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError as e:
+            self._kill_proc_locked()
+            raise SignerError(f"signer returned invalid ready handshake: {line!r}") from e
         if not msg.get("ready"):
+            self._kill_proc_locked()
             raise SignerError(f"signer ready handshake failed: {msg}")
 
-    def _rpc(self, method: str, **kwargs: Any) -> dict[str, Any]:
-        if not self._proc or self._proc.poll() is not None:
-            raise SignerError("signer subprocess died")
+    def _next_counters_locked(self) -> dict[str, int]:
+        self._counters["totalFetchRequests"] += 1
+        self._counters["interceptedFetchRequests"] += 1
+        return dict(self._counters)
+
+    def _rpc(self, method: str, *, _restarted: bool = False, **kwargs: Any) -> dict[str, Any]:
         with self._lock:
+            if self._closed:
+                raise SignerError("signer has been closed")
+            if not self._proc or self._proc.poll() is not None:
+                if self._auto_restart and not _restarted:
+                    self._kill_proc_locked()
+                    self._spawn_locked()
+                    _restarted = True
+                else:
+                    raise SignerError("signer subprocess died")
+
             self._next_id += 1
             req = {"id": self._next_id, "method": method, **kwargs}
+            try:
+                assert self._proc is not None and self._proc.stdin is not None
+                self._proc.stdin.write(json.dumps(req) + "\n")
+                self._proc.stdin.flush()
+            except OSError as e:
+                self._kill_proc_locked()
+                if self._auto_restart and not _restarted:
+                    self._spawn_locked()
+                    return self._send_rpc_locked(method, kwargs)
+                raise SignerError(f"signer write failed: {e}") from e
+
+            try:
+                line = self._out_q.get(timeout=self._rpc_timeout)
+            except queue.Empty as e:
+                self._kill_proc_locked()
+                if self._auto_restart and not _restarted:
+                    self._spawn_locked()
+                    return self._send_rpc_locked(method, kwargs)
+                raise SignerError(
+                    f"signer RPC `{method}` timed out after {self._rpc_timeout}s"
+                ) from e
+
+            if not line:
+                self._kill_proc_locked()
+                if self._auto_restart and not _restarted:
+                    self._spawn_locked()
+                    return self._send_rpc_locked(method, kwargs)
+                raise SignerError("signer closed stdout unexpectedly")
+
+            return self._parse_rpc_response(line)
+
+    def _send_rpc_locked(self, method: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+        """Single retry send while holding `self._lock` right after a fresh respawn."""
+        self._next_id += 1
+        req = {"id": self._next_id, "method": method, **kwargs}
+        assert self._proc is not None and self._proc.stdin is not None
+        try:
             self._proc.stdin.write(json.dumps(req) + "\n")
             self._proc.stdin.flush()
-            line = self._proc.stdout.readline()
+        except OSError as e:
+            self._kill_proc_locked()
+            raise SignerError(f"signer write failed after restart: {e}") from e
+        try:
+            line = self._out_q.get(timeout=self._rpc_timeout)
+        except queue.Empty as e:
+            self._kill_proc_locked()
+            raise SignerError(
+                f"signer RPC `{method}` timed out after restart ({self._rpc_timeout}s)"
+            ) from e
         if not line:
-            raise SignerError("signer closed stdout unexpectedly")
-        resp = json.loads(line)
+            self._kill_proc_locked()
+            raise SignerError("signer closed stdout unexpectedly after restart")
+        return self._parse_rpc_response(line)
+
+    @staticmethod
+    def _parse_rpc_response(line: str) -> dict[str, Any]:
+        try:
+            resp = json.loads(line)
+        except json.JSONDecodeError as e:
+            raise SignerError(f"signer returned malformed JSON: {line[:200]!r}") from e
         if not resp.get("ok"):
             raise SignerError(resp.get("error", "unknown signer error"))
         return resp
@@ -85,28 +233,105 @@ class Signer:
         ubcode: int = 8,
     ) -> str:
         """Append X-Bogus + X-Gnarly to URL. Returns signed URL."""
+        with self._lock:
+            req_counters = dict(counters) if counters is not None else self._next_counters_locked()
         resp = self._rpc(
             "sign",
             url=url,
             ua=self.ua,
             body=body or "",
-            counters=counters or {"totalXHRRequests": 150, "totalFetchRequests": 82,
-                                    "interceptedXHRRequests": 50, "interceptedFetchRequests": 31},
+            counters=req_counters,
             ubcode=ubcode,
         )
         return resp["signedUrl"]
 
     def ping(self) -> bool:
         try:
-            return self._rpc("ping").get("pong", False)
+            return bool(self._rpc("ping").get("pong", False))
         except SignerError:
             return False
 
     def close(self) -> None:
-        if self._proc and self._proc.poll() is None:
+        with self._lock:
+            self._closed = True
+            self._kill_proc_locked()
+        with contextlib.suppress(Exception):
+            atexit.unregister(self.close)
+
+
+class HttpSigner:
+    """Pluggable HTTP signing client (`SignerProtocol`) for shared remote signing services.
+
+    Sends `POST <endpoint>` with JSON `{"url", "ua", "body", "counters", "ubcode"}`
+    and expects JSON containing `{"signedUrl": "..."}` (or `{"signed_url": "..."}`).
+    """
+
+    def __init__(
+        self,
+        endpoint: str,
+        ua: str,
+        *,
+        headers: dict[str, str] | None = None,
+        timeout: float = 10.0,
+    ):
+        self.endpoint = endpoint.strip()
+        if not self.endpoint:
+            raise ValueError("HttpSigner requires a non-empty endpoint URL")
+        self.ua = ua
+        self.headers = dict(headers or {})
+        self.timeout = float(timeout)
+        self._session = curl_requests.Session()
+        self._lock = threading.Lock()
+        self._counters = {
+            "totalXHRRequests": random.randint(20, 80),
+            "totalFetchRequests": random.randint(15, 60),
+            "interceptedXHRRequests": 10,
+            "interceptedFetchRequests": 10,
+        }
+
+    def sign(
+        self,
+        url: str,
+        *,
+        body: str = "",
+        counters: dict[str, Any] | None = None,
+        ubcode: int = 8,
+    ) -> str:
+        with self._lock:
+            self._counters["totalFetchRequests"] += 1
+            self._counters["interceptedFetchRequests"] += 1
+            req_counters = dict(counters) if counters is not None else dict(self._counters)
+            payload = {
+                "url": url,
+                "ua": self.ua,
+                "body": body or "",
+                "counters": req_counters,
+                "ubcode": ubcode,
+            }
+            req_headers = {"Content-Type": "application/json", **self.headers}
             try:
-                self._proc.stdin.close()
-                self._proc.wait(timeout=1.0)
-            except Exception:
-                self._proc.kill()
-        self._proc = None
+                resp = self._session.post(
+                    self.endpoint,
+                    data=json.dumps(payload),
+                    headers=req_headers,
+                    timeout=self.timeout,
+                )
+            except Exception as e:
+                raise SignerError(f"HttpSigner request failed: {e}") from e
+        if resp.status_code != 200:
+            raise SignerError(f"HttpSigner returned {resp.status_code}: {resp.text[:200]}")
+        try:
+            data = resp.json()
+        except Exception as e:
+            raise SignerError(f"HttpSigner returned non-JSON: {e}") from e
+        signed = data.get("signedUrl") or data.get("signed_url")
+        if not isinstance(signed, str) or not signed:
+            raise SignerError(f"HttpSigner response missing signedUrl: {data}")
+        return signed
+
+    def close(self) -> None:
+        with self._lock:
+            self._session.close()
+
+
+__all__ = ["HttpSigner", "Signer"]

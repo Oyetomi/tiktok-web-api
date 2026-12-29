@@ -1,0 +1,81 @@
+{
+  "user_detail_messy": {
+    "userInfo": {
+      "user": {
+        "id": 6727580142594638850,
+        "uniqueId": "drift.user",
+        "nickname": null,
+        "secUid": "MS4wLjABAAAA_DRIFT",
+        "signature": null,
+        "bioLink": {
+          "link": "https://example.com/bio"
+        },
+        "verified": "true",
+        "privateAccount": 0,
+        "avatarThumb": {
+          "urlList": ["https://cdn.example.com/avatar.jpg"]
+        }
+      },
+      "stats": {
+        "followerCount": 100,
+        "followingCount": 5,
+        "heartCount": 500,
+        "videoCount": 12
+      },
+      "statsV2": {
+        "followerCount": "162900000",
+        "followingCount": "83",
+        "heartCount": "2500000000",
+        "videoCount": "1200"
+      }
+    }
+  },
+  "video_drift_deleted_author": {
+    "id": 7721813467463978271,
+    "desc": null,
+    "createTime": "1797874809",
+    "author": null,
+    "video": {
+      "width": "1080",
+      "height": "1920",
+      "duration": null,
+      "playAddr": "https://cdn.example.com/video.mp4"
+    },
+    "statsV2": {
+      "playCount": "987654",
+      "diggCount": "12345",
+      "commentCount": "321",
+      "shareCount": "45",
+      "collectCount": "67"
+    },
+    "challenges": null,
+    "isPinnedItem": 1,
+    "locationCreated": "US"
+  },
+  "comment_deleted_user": {
+    "cid": 99887766,
+    "text": null,
+    "aweme_id": 7721813467463978271,
+    "create_time": "1797875000",
+    "digg_count": "12",
+    "reply_comment_total": null,
+    "user": null
+  },
+  "hashtag_detail_v2": {
+    "challengeInfo": {
+      "challenge": {
+        "id": 42164,
+        "title": "fyp",
+        "desc": "For You Page"
+      },
+      "stats": {
+        "videoCount": 1000,
+        "viewCount": 50000
+      },
+      "statsV2": {
+        "videoCount": "987654321",
+        "viewCount": "123456789012"
+      }
+    }
+  }
+}

@@ -85,7 +85,7 @@ class TicketGuard:
         except Exception:
             return False
 
-    def ingest_response_headers(self, headers: Mapping[str, str]) -> bool:
+    def ingest_response_headers(self, headers: Mapping[str, str | None]) -> bool:
         """Parse `tt-ticket-guard-server-data` from HTTP response headers.
         Returns True if ticket/ts_sign were updated."""
         raw_val = None

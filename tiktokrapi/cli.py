@@ -39,10 +39,14 @@ from ._ui import (
 from ._ui import count as short
 from .im_proto import DirectMessage
 from .mixins.feed import parse_webvtt_transcript
-from .types import Comment, User, Video
+from .settings import ClientSettings
+from .signer import Signer
+from .types import Comment, ExploreCategory, LiveRoom, Playlist, User, Video
 
 DEFAULT_SETTINGS = "settings.json"
 DEFAULT_QR_FILE = "tiktok_login_qr.png"
+
+VISIBILITY_MAP: dict[str, int] = {"public": 0, "friends": 1, "private": 2}
 
 # (command, arguments, summary) — drives both the overview and each command's own help.
 COMMANDS: dict[str, list[tuple[str, str, str]]] = {
@@ -50,20 +54,42 @@ COMMANDS: dict[str, list[tuple[str, str, str]]] = {
         ("user", "<name>", "Show a profile (add --posts 5 for recent posts)"),
         ("video", "<link>", "Show the details of a post"),
         ("comments", "<link>", "Read comments (add --replies for threads)"),
-        ("search", "<words>", "Find videos (add --users for accounts)"),
+        ("search", "<words>", "Find videos (--users, --live, or --suggest)"),
         ("hashtag", "<tag>", "List videos for a hashtag"),
         ("fyp", "", "Show the For You feed"),
+        ("explore", "", "Browse Explore feed (--category or --categories)"),
+        ("live", "[target]", "LIVE status, --watch chat stream, --search, --check, --batch, --gifts"),
+        ("playlist", "<target>", "Show @user playlists or videos in a playlist ID"),
+        ("related", "<link>", "Show videos related to a post"),
+        ("followers", "<name>", "List a user's followers"),
+        ("following", "<name>", "List accounts a user follows"),
+        ("liked", "<name>", "List a user's liked videos"),
+        ("reposts", "<target>", "List a user's reposts (or --reposters for a video)"),
+        ("saved", "", "List your saved/bookmarked videos"),
+        ("following-feed", "", "Show the Following feed"),
     ],
     "Save": [
-        ("download", "<link>", "Save a video as MP4"),
+        ("download", "[link]", "Save a video or batch (--user/--hashtag/--playlist)"),
         ("photo", "<link>", "Save the photos from a carousel post"),
-        ("music", "<id>", "Save a sound as MP3"),
+        ("music", "<id>", "Save a sound as MP3 (or --videos to list posts)"),
         ("transcript", "<link>", "Print what is said in a video"),
+    ],
+    "Actions": [
+        ("upload", "<file>", "Upload and publish a video"),
+        ("delete", "<link>", "Delete one of your videos"),
+        ("visibility", "<link> <lvl>", "Change video visibility (public|friends|private)"),
+        ("like", "<link>", "Like or --undo unlike a video"),
+        ("favorite", "<link>", "Save or --undo unsave a video"),
+        ("follow", "<name>", "Follow or --undo unfollow a user"),
+        ("comment", "<link> <text>", "Post a comment (or --reply-to <cid>)"),
+        ("dm", "<action>", "Direct messages (list|info|create|read|send|recall|react|mark-read|typing)"),
     ],
     "Your account": [
         ("login", "[method]", "Log in and save the session"),
         ("me", "", "Show your profile"),
         ("inbox", "", "Read recent direct messages"),
+        ("notifications", "", "Show recent account notifications"),
+        ("doctor", "", "Check Node.js, signer health, and session file"),
     ],
 }
 SUMMARIES = {name: summary for group in COMMANDS.values() for name, _, summary in group}
@@ -284,6 +310,77 @@ def show_saved(ui: UI, name: str, facts: str, details: list[str], caption: str =
         print(f"  {ui.dim(truncate(caption, ui.reading_width - 2))}")
 
 
+def show_live_room(ui: UI, room: LiveRoom) -> None:
+    who = _handle(room.owner)
+    badge = ui.good("● LIVE") if room.is_live else ui.dim("○ Offline")
+    print(f"{ui.bold(who)}  {badge}")
+    if clean(room.title):
+        ui.paragraph(clean(room.title))
+    fields: list[tuple[str, str]] = []
+    if room.room_id:
+        fields.append(("Room ID", room.room_id))
+    if room.is_live:
+        fields.append(("Viewers", short(room.viewer_count)))
+    if room.enter_count:
+        fields.append(("Total visits", short(room.enter_count)))
+    if room.start_time:
+        fields.append(("Started", age(room.start_time)))
+    if room.hls_url:
+        fields.append(("HLS", ui.link(room.hls_url, ui.width - 13)))
+    if room.url:
+        fields.append(("Link", ui.link(room.url, ui.width - 13)))
+    if fields:
+        print()
+        ui.fields(fields)
+
+
+def show_live_rooms(ui: UI, title: str, rooms: list[LiveRoom]) -> None:
+    if not rooms:
+        ui.heading(title)
+        ui.empty("No live streams found.")
+        return
+    rows = []
+    for r in rooms:
+        who = _handle(r.owner)
+        link = ui.link(r.url, ui.width - ui.table_indent(len(rooms)) - len(who) - 4, fallback=r.room_id)
+        rows.append(Row(
+            title=clean(r.title) or "Untitled LIVE",
+            muted=not clean(r.title),
+            cells=[short(r.viewer_count), "LIVE" if r.is_live else "Off"],
+            below=f"{ui.accent(who)}  {link}".rstrip(),
+        ))
+    ui.table(title, plural(len(rooms), "stream"), [("Viewers", 2), ("Status", 1)], rows)
+
+
+def show_playlists(ui: UI, title: str, playlists: list[Playlist]) -> None:
+    if not playlists:
+        ui.heading(title)
+        ui.empty("No playlists found.")
+        return
+    rows = [
+        Row(
+            title=clean(p.name) or f"Playlist {p.id}",
+            cells=[short(p.video_count)],
+            below=ui.dim(f"id {p.id}"),
+        )
+        for p in playlists
+    ]
+    ui.table(title, plural(len(playlists), "playlist"), [("Videos", 1)], rows)
+
+
+def show_categories(ui: UI, categories: list[ExploreCategory]) -> None:
+    rows = [
+        Row(title=clean(c.name), cells=[str(c.type)], below=ui.dim(clean(c.text)))
+        for c in categories
+    ]
+    ui.table("Explore categories", str(len(categories)), [("Type", 1)], rows)
+
+
+def _live_json(r: LiveRoom) -> dict[str, Any]:
+    created = r.created_at.isoformat() if r.created_at else None
+    return {**r.model_dump(mode="json"), "is_live": r.is_live, "url": r.url, "created_at": created}
+
+
 # --- commands -------------------------------------------------------------------------------
 
 
@@ -385,6 +482,27 @@ def cmd_comments(args: argparse.Namespace, ui: UI) -> None:
 
 def cmd_search(args: argparse.Namespace, ui: UI) -> None:
     title = f"“{clean(args.keyword)}”"
+    if getattr(args, "suggest", False):
+        with ui.status("Loading suggestions…"), _open_client(args) as cl:
+            suggestions = cl.search_suggest(args.keyword)
+        if args.as_json:
+            _json([s.model_dump(mode="json") for s in suggestions])
+            return
+        ui.heading(title, plural(len(suggestions), "suggestion"))
+        if suggestions:
+            for s in suggestions:
+                print(f"  {clean(s.content)}")
+        else:
+            ui.empty("No suggestions found.")
+        return
+    if getattr(args, "live", False):
+        with ui.status("Searching LIVE streams…") as status, _open_client(args) as cl:
+            rooms = _collect(cl.iter_search_live(args.keyword, amount=args.count), args.count, status, "streams")
+        if args.as_json:
+            _json([_live_json(r) for r in rooms])
+            return
+        show_live_rooms(ui, f"LIVE · {title}", rooms)
+        return
     if args.users:
         with ui.status("Searching accounts…"), _open_client(args) as cl:
             users = cl.search_users_typed(args.keyword, count=args.count)[0]
@@ -459,18 +577,108 @@ def cmd_inbox(args: argparse.Namespace, ui: UI) -> None:
         ui.empty("No messages yet.")
 
 
-def cmd_download(args: argparse.Namespace, ui: UI) -> None:
-    with ui.status("Finding video…") as status, _open_client(args) as cl:
-        video = cl.video_info(args.target)
-        if video.is_photo:
-            raise CLIError("That post is a photo carousel, not a video.", f"Save it with: tiktokrapi photo {video.id}")
-        status.update(f"Downloading from {_handle(video.author)}…")
-        path = cl.video_download(video.id, folder=args.out, video=video)
-    if not ui.tty:
-        print(path)
+def _load_archive(path: Path | None) -> set[str]:
+    if path is None or not path.exists():
+        return set()
+    return {ln.strip() for ln in path.read_text().splitlines() if ln.strip()}
+
+
+def _append_archive(path: Path | None, video_id: str) -> None:
+    if path is None:
         return
-    show_saved(ui, str(path), file_size(path.stat().st_size),
-               [ui.accent(_handle(video.author)), *map(ui.dim, _media_facts(video))], _caption(video))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(f"{video_id}\n")
+
+
+def cmd_download(args: argparse.Namespace, ui: UI) -> None:
+    batch_sources = [
+        bool(getattr(args, "user", None)),
+        bool(getattr(args, "hashtag", None)),
+        bool(getattr(args, "playlist", None)),
+        bool(getattr(args, "from_file", None)),
+    ]
+    is_batch = any(batch_sources)
+    if sum(batch_sources) > 1:
+        raise CLIError("Choose only one batch source: --user, --hashtag, --playlist, or --from-file.")
+    if not is_batch and not args.target:
+        raise CLIError("Provide a video link/ID, or a batch source like --user @name.")
+
+    if not is_batch:
+        archive_path = Path(args.archive) if getattr(args, "archive", None) else None
+        archived = _load_archive(archive_path)
+        with ui.status("Finding video…") as status, _open_client(args) as cl:
+            video = cl.video_info(args.target)
+            if video.is_photo:
+                raise CLIError("That post is a photo carousel, not a video.", f"Save it with: tiktokrapi photo {video.id}")
+            if video.id in archived:
+                if ui.tty:
+                    print(ui.dim(f"Skipping {video.id} (already in {archive_path})"))
+                return
+            status.update(f"Downloading from {_handle(video.author)}…")
+            if getattr(args, "skip_existing", False):
+                path = cl.video_download(video.id, folder=args.out, video=video, overwrite=False)
+            else:
+                path = cl.video_download(video.id, folder=args.out, video=video)
+            _append_archive(archive_path, video.id)
+        if not ui.tty:
+            print(path)
+            return
+        show_saved(ui, str(path), file_size(path.stat().st_size),
+                   [ui.accent(_handle(video.author)), *map(ui.dim, _media_facts(video))], _caption(video))
+        return
+
+    # Batch download mode
+    archive_path = Path(args.archive) if getattr(args, "archive", None) else None
+    archived = _load_archive(archive_path)
+    saved_paths: list[Path] = []
+    skipped = 0
+    failed = 0
+
+    with ui.status("Collecting posts…") as status, _open_client(args) as cl:
+        targets: list[Video | str] = []
+        if args.user:
+            targets = list(_collect(cl.iter_user_posts(args.user, amount=args.count), args.count, status, "posts"))
+        elif args.hashtag:
+            targets = list(_collect(cl.iter_hashtag_videos(args.hashtag, amount=args.count), args.count, status, "videos"))
+        elif args.playlist:
+            targets = list(_collect(cl.iter_playlist_videos(args.playlist, amount=args.count), args.count, status, "videos"))
+        elif args.from_file:
+            fp = Path(args.from_file)
+            if not fp.exists():
+                raise CLIError(f"URL file not found: {fp}")
+            lines = [ln.strip() for ln in fp.read_text().splitlines() if ln.strip() and not ln.strip().startswith("#")]
+            targets.extend(lines[: args.count] if args.count > 0 else lines)
+
+        for idx, item in enumerate(targets, 1):
+            try:
+                vid = item if isinstance(item, Video) else cl.video_info(item)
+                if vid.id in archived or vid.is_photo:
+                    skipped += 1
+                    continue
+                status.update(f"Downloading {idx} of {len(targets)} ({vid.id})…")
+                if getattr(args, "skip_existing", False):
+                    out_path = cl.video_download(vid.id, folder=args.out, video=vid, overwrite=False)
+                else:
+                    out_path = cl.video_download(vid.id, folder=args.out, video=vid)
+                saved_paths.append(out_path)
+                archived.add(vid.id)
+                _append_archive(archive_path, vid.id)
+            except exceptions.TikTokError:
+                failed += 1
+
+    if not ui.tty:
+        for p in saved_paths:
+            print(p)
+        return
+    note = f"{len(saved_paths)} saved"
+    if skipped:
+        note += f" · {skipped} skipped"
+    if failed:
+        note += f" · {failed} failed"
+    print(f"{ui.good('✓')} Batch download complete  {ui.dim(note)}")
+    for p in saved_paths:
+        print(f"  {p}")
 
 
 def cmd_photo(args: argparse.Namespace, ui: UI) -> None:
@@ -490,6 +698,18 @@ def cmd_photo(args: argparse.Namespace, ui: UI) -> None:
 
 
 def cmd_music(args: argparse.Namespace, ui: UI) -> None:
+    if getattr(args, "videos", False):
+        with ui.status("Loading sound videos…") as status, _open_client(args) as cl:
+            sound = cl.music_info(args.music_id)
+            videos = _collect(
+                cl.iter_music_videos(sound.id, amount=args.count), args.count, status, "videos"
+            )
+        if args.as_json:
+            _json({"music": sound.model_dump(mode="json"), "videos": [_video_json(v) for v in videos]})
+            return
+        _list_videos(ui, clean(sound.title) or f"Sound {sound.id}", plural(len(videos), "video"), videos,
+                     empty="No videos found for this sound.")
+        return
     with ui.status("Finding sound…") as status, _open_client(args) as cl:
         sound = cl.music_info(args.music_id)
         status.update("Downloading sound…")
@@ -499,6 +719,614 @@ def cmd_music(args: argparse.Namespace, ui: UI) -> None:
         return
     show_saved(ui, str(path), file_size(path.stat().st_size),
                [clean(sound.title), ui.dim(clean(sound.author_name)), ui.dim(duration(sound.duration))])
+
+
+def cmd_explore(args: argparse.Namespace, ui: UI) -> None:
+    if args.categories:
+        with ui.status("Loading Explore categories…"), _open_client(args) as cl:
+            cats = cl.explore_categories()
+        if args.as_json:
+            _json([c.model_dump(mode="json") for c in cats])
+            return
+        show_categories(ui, cats)
+        return
+    cat: int | str = args.category
+    with ui.status(f"Loading Explore ({cat})…"), _open_client(args) as cl:
+        videos, _ = cl.explore(cat, count=args.count)
+    videos = videos[: args.count] if args.count > 0 else videos
+    if args.as_json:
+        _json([_video_json(v) for v in videos])
+        return
+    _list_videos(ui, f"Explore ({cat})", plural(len(videos), "video"), videos,
+                 empty="TikTok returned no Explore videos for this category.")
+
+
+def _live_event_json(ev: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {"method": ev.method, "msg_id": ev.msg_id, "is_history": ev.is_history}
+    if ev.chat is not None:
+        out["chat"] = {
+            "user": ev.chat.user.username if ev.chat.user else "",
+            "nickname": ev.chat.user.nickname if ev.chat.user else "",
+            "content": ev.chat.content,
+        }
+    elif ev.gift is not None:
+        out["gift"] = {
+            "user": ev.gift.from_user.username if ev.gift.from_user else "",
+            "gift_id": ev.gift.gift_id,
+            "repeat_count": ev.gift.repeat_count,
+            "combo_count": ev.gift.combo_count,
+            "fan_ticket_count": ev.gift.fan_ticket_count,
+        }
+    elif ev.like is not None:
+        out["like"] = {
+            "user": ev.like.user.username if ev.like.user else "",
+            "count": ev.like.count,
+            "total": ev.like.total,
+        }
+    elif ev.member is not None:
+        out["member"] = {
+            "user": ev.member.user.username if ev.member.user else "",
+            "count": ev.member.count,
+            "action": ev.member.action_description,
+        }
+    elif ev.room_user_seq is not None:
+        out["viewers"] = ev.room_user_seq.viewer_count
+    return out
+
+
+def cmd_live(args: argparse.Namespace, ui: UI) -> None:
+    if args.watch:
+        target = args.watch.strip()
+        with _open_client(args) as cl:
+            if not args.as_json:
+                ui.heading(f"LIVE stream · {clean(target)}", "WebSocket PushFrame")
+            for ev in cl.stream_live_events(
+                target,
+                max_events=args.count if args.count > 0 else 0,
+                duration_s=args.seconds,
+            ):
+                if args.as_json:
+                    print(json.dumps(_live_event_json(ev), ensure_ascii=False), flush=True)
+                    continue
+                if ev.chat is not None:
+                    who = f"@{clean(ev.chat.user.username)}" if ev.chat.user and ev.chat.user.username else "viewer"
+                    print(f"  {ui.accent(who)}: {clean(ev.chat.content)}", flush=True)
+                elif ev.gift is not None:
+                    who = f"@{clean(ev.gift.from_user.username)}" if ev.gift.from_user and ev.gift.from_user.username else "viewer"
+                    print(f"  {ui.good('GIFT')} {who} sent gift #{ev.gift.gift_id} x{ev.gift.repeat_count}", flush=True)
+                elif ev.like is not None:
+                    who = f"@{clean(ev.like.user.username)}" if ev.like.user and ev.like.user.username else "viewer"
+                    print(f"  {ui.dim('LIKE')} {who} +{ev.like.count} (total {ev.like.total})", flush=True)
+                elif ev.member is not None:
+                    who = f"@{clean(ev.member.user.username)}" if ev.member.user and ev.member.user.username else "viewer"
+                    print(f"  {ui.dim('JOIN')} {who} ({ev.member.count} watching)", flush=True)
+                elif ev.room_user_seq is not None:
+                    print(f"  {ui.dim('VIEWERS')} {ev.room_user_seq.viewer_count}", flush=True)
+        return
+    if args.check:
+        ids = [x.strip() for x in args.check.split(",") if x.strip()]
+        with ui.status("Checking LIVE room status…"), _open_client(args) as cl:
+            alive = cl.live_check_alive(ids)
+        if args.as_json:
+            _json(alive)
+            return
+        ui.heading("LIVE check", plural(len(alive), "room"))
+        for rid, is_up in alive.items():
+            badge = ui.good("LIVE") if is_up else ui.dim("offline")
+            print(f"  {rid}  {badge}")
+        return
+    if args.batch:
+        ids = [x.strip() for x in args.batch.split(",") if x.strip()]
+        with ui.status("Loading LIVE rooms…"), _open_client(args) as cl:
+            rooms_map = cl.live_rooms_info(ids)
+        if args.as_json:
+            _json({rid: _live_json(r) for rid, r in rooms_map.items()})
+            return
+        show_live_rooms(ui, "LIVE rooms", list(rooms_map.values()))
+        return
+    if args.gifts:
+        with ui.status(f"Loading gifts for room {args.gifts}…"), _open_client(args) as cl:
+            gifts = cl.live_gift_list(args.gifts)
+        gifts = gifts[: args.count] if args.count > 0 else gifts
+        if args.as_json:
+            _json([g.model_dump(mode="json") for g in gifts])
+            return
+        ui.heading(f"LIVE gifts · {args.gifts}", plural(len(gifts), "gift"))
+        for g in gifts:
+            print(f"  {g.id:<8} {clean(g.name):<28} {ui.dim(f'{g.diamond_count} diamonds')}")
+        return
+    if args.search:
+        with ui.status("Searching LIVE streams…") as status, _open_client(args) as cl:
+            rooms = _collect(cl.iter_search_live(args.search, amount=args.count), args.count, status, "streams")
+        if args.as_json:
+            _json([_live_json(r) for r in rooms])
+            return
+        show_live_rooms(ui, f"LIVE · “{clean(args.search)}”", rooms)
+        return
+    if not args.target:
+        raise CLIError("Provide a @username or numeric room ID, or use --search/--check/--batch/--gifts.")
+    target = args.target.strip()
+    with ui.status(f"Checking LIVE ({target})…"), _open_client(args) as cl:
+        room = cl.live_room_info(target) if target.isdigit() else cl.live_user_room(target)
+    if args.as_json:
+        _json(_live_json(room))
+        return
+    show_live_room(ui, room)
+
+
+def cmd_playlist(args: argparse.Namespace, ui: UI) -> None:
+    target = args.target.strip()
+    if target.isdigit():
+        with ui.status(f"Loading playlist {target}…") as status, _open_client(args) as cl:
+            videos = _collect(cl.iter_playlist_videos(target, amount=args.count), args.count, status, "videos")
+        if args.as_json:
+            _json([_video_json(v) for v in videos])
+            return
+        _list_videos(ui, f"Playlist {target}", plural(len(videos), "video"), videos,
+                     empty="No videos found in this playlist.")
+        return
+    handle = target.lstrip("@")
+    with ui.status(f"Loading playlists for @{handle}…") as status, _open_client(args) as cl:
+        playlists = _collect(cl.iter_user_playlists(handle, amount=args.count), args.count, status, "playlists")
+    if args.as_json:
+        _json([p.model_dump(mode="json") for p in playlists])
+        return
+    show_playlists(ui, f"Playlists · @{handle}", playlists)
+
+
+def cmd_related(args: argparse.Namespace, ui: UI) -> None:
+    with ui.status("Loading related videos…"), _open_client(args) as cl:
+        videos = cl.related(args.target, count=args.count)
+    videos = videos[: args.count] if args.count > 0 else videos
+    if args.as_json:
+        _json([_video_json(v) for v in videos])
+        return
+    _list_videos(ui, "Related videos", plural(len(videos), "video"), videos,
+                 empty="No related videos returned.")
+
+
+def cmd_followers(args: argparse.Namespace, ui: UI) -> None:
+    name = args.username.strip().lstrip("@")
+    with ui.status(f"Loading followers of @{name}…") as status, _open_client(args) as cl:
+        users = _collect(cl.iter_user_followers(name, amount=args.count), args.count, status, "followers")
+    if args.as_json:
+        _json([_user_json(u) for u in users])
+        return
+    if users:
+        show_users(ui, f"Followers · @{name}", plural(len(users), "account"), users)
+    else:
+        ui.heading(f"Followers · @{name}")
+        ui.empty("No followers returned (the list may be private).")
+
+
+def cmd_following(args: argparse.Namespace, ui: UI) -> None:
+    name = args.username.strip().lstrip("@")
+    with ui.status(f"Loading accounts @{name} follows…") as status, _open_client(args) as cl:
+        users = _collect(cl.iter_user_following(name, amount=args.count), args.count, status, "accounts")
+    if args.as_json:
+        _json([_user_json(u) for u in users])
+        return
+    if users:
+        show_users(ui, f"Following · @{name}", plural(len(users), "account"), users)
+    else:
+        ui.heading(f"Following · @{name}")
+        ui.empty("No accounts returned (the list may be private).")
+
+
+def cmd_liked(args: argparse.Namespace, ui: UI) -> None:
+    name = args.username.strip().lstrip("@")
+    with ui.status(f"Loading liked videos of @{name}…") as status, _open_client(args) as cl:
+        videos = _collect(cl.iter_user_liked(name, amount=args.count), args.count, status, "videos")
+    if args.as_json:
+        _json([_video_json(v) for v in videos])
+        return
+    _list_videos(ui, f"Liked · @{name}", plural(len(videos), "video"), videos,
+                 empty="No liked videos returned (likes may be private).")
+
+
+def cmd_reposts(args: argparse.Namespace, ui: UI) -> None:
+    if args.reposters:
+        with ui.status("Loading reposters…") as status, _open_client(args) as cl:
+            users = _collect(cl.iter_video_reposters(args.username, amount=args.count), args.count, status, "users")
+        if args.as_json:
+            _json([_user_json(u) for u in users])
+            return
+        if users:
+            show_users(ui, "Reposters", plural(len(users), "account"), users)
+        else:
+            ui.heading("Reposters")
+            ui.empty("No reposters returned for this video.")
+        return
+    name = args.username.strip().lstrip("@")
+    with ui.status(f"Loading reposts of @{name}…") as status, _open_client(args) as cl:
+        videos = _collect(cl.iter_user_reposts(name, amount=args.count), args.count, status, "videos")
+    if args.as_json:
+        _json([_video_json(v) for v in videos])
+        return
+    _list_videos(ui, f"Reposts · @{name}", plural(len(videos), "video"), videos,
+                 empty="No reposted videos returned.")
+
+
+def cmd_saved(args: argparse.Namespace, ui: UI) -> None:
+    with ui.status("Loading your saved videos…") as status, _open_client(args) as cl:
+        if not cl.http.is_logged_in:
+            raise exceptions.AuthError("Not logged in")
+        videos = _collect(cl.iter_user_saved(amount=args.count), args.count, status, "videos")
+    if args.as_json:
+        _json([_video_json(v) for v in videos])
+        return
+    _list_videos(ui, "Saved", plural(len(videos), "video"), videos, empty="No saved videos found.")
+
+
+def cmd_following_feed(args: argparse.Namespace, ui: UI) -> None:
+    with ui.status("Loading Following feed…"), _open_client(args) as cl:
+        if not cl.http.is_logged_in:
+            raise exceptions.AuthError("Not logged in")
+        videos = cl.following_feed(count=args.count)
+    videos = videos[: args.count] if args.count > 0 else videos
+    if args.as_json:
+        _json([_video_json(v) for v in videos])
+        return
+    _list_videos(ui, "Following feed", plural(len(videos), "video"), videos,
+                 empty="No videos returned from the Following feed.")
+
+
+def cmd_notifications(args: argparse.Namespace, ui: UI) -> None:
+    with ui.status("Loading notifications…"), _open_client(args) as cl:
+        if not cl.http.is_logged_in:
+            raise exceptions.AuthError("Not logged in")
+        data = cl.notification_counts() if args.counts else cl.notifications()
+    if args.as_json:
+        _json(data)
+        return
+    if args.counts:
+        entries = [
+            e for e in (data.get("notice_count") or [])
+            if isinstance(e, dict) and (e.get("count") or 0) > 0
+        ]
+        ui.heading("Notification counts", plural(len(entries), "active group"))
+        if not entries:
+            ui.empty("No unread notifications.")
+            return
+        for e in entries:
+            print(f"  group={e.get('group'):<6} count={e.get('count')}")
+        return
+    groups = data.get("notice_lists") or []
+    items = [n for g in groups if isinstance(g, dict) for n in (g.get("notice_list") or [])]
+    ui.heading("Notifications", plural(len(items), "item"))
+    if not items:
+        ui.empty("No notifications returned.")
+        return
+    for n in items:
+        when = age(n.get("create_time"))
+        ntype = n.get("type", "?")
+        print(f"  {ui.dim(when):<10} type={ntype}  id={n.get('nid', '')}")
+
+
+def _print_action_result(ui: UI, verb: str, data: dict[str, Any], *, as_json: bool) -> None:
+    if as_json:
+        _json(data)
+        return
+    code = data.get("status_code", data.get("statusCode", 0))
+    if code == 0:
+        print(f"{ui.good('✓')} {verb}")
+    else:
+        msg = clean(str(data.get("status_msg") or data.get("statusMsg") or ""))
+        print(f"{ui.warn('!')} {verb} returned status_code={code}" + (f" ({msg})" if msg else ""))
+
+
+def cmd_like(args: argparse.Namespace, ui: UI) -> None:
+    with ui.status("Unliking…" if args.undo else "Liking…"), _open_client(args) as cl:
+        if not cl.http.is_logged_in:
+            raise exceptions.AuthError("Not logged in")
+        data = cl.unlike(args.target) if args.undo else cl.like(args.target)
+    _print_action_result(ui, "Unliked video" if args.undo else "Liked video", data, as_json=args.as_json)
+
+
+def cmd_favorite(args: argparse.Namespace, ui: UI) -> None:
+    with ui.status("Unsaving…" if args.undo else "Saving…"), _open_client(args) as cl:
+        if not cl.http.is_logged_in:
+            raise exceptions.AuthError("Not logged in")
+        data = cl.unfavorite(args.target) if args.undo else cl.favorite(args.target)
+    _print_action_result(ui, "Removed from favorites" if args.undo else "Added to favorites", data, as_json=args.as_json)
+
+
+def cmd_follow(args: argparse.Namespace, ui: UI) -> None:
+    name = args.username.strip().lstrip("@")
+    with ui.status(f"{'Unfollowing' if args.undo else 'Following'} @{name}…"), _open_client(args) as cl:
+        if not cl.http.is_logged_in:
+            raise exceptions.AuthError("Not logged in")
+        data = cl.unfollow(name) if args.undo else cl.follow(name)
+    _print_action_result(ui, f"{'Unfollowed' if args.undo else 'Followed'} @{name}", data, as_json=args.as_json)
+
+
+def cmd_comment(args: argparse.Namespace, ui: UI) -> None:
+    with ui.status("Posting comment…"), _open_client(args) as cl:
+        if not cl.http.is_logged_in:
+            raise exceptions.AuthError("Not logged in")
+        data = cl.comment(args.target, args.text, reply_id=args.reply_to)
+    _print_action_result(ui, "Posted reply" if args.reply_to else "Posted comment", data, as_json=args.as_json)
+
+
+def cmd_delete(args: argparse.Namespace, ui: UI) -> None:
+    with ui.status("Deleting video…"), _open_client(args) as cl:
+        if not cl.http.is_logged_in:
+            raise exceptions.AuthError("Not logged in")
+        data = cl.delete_video(args.target)
+    _print_action_result(ui, "Deleted video", data, as_json=args.as_json)
+
+
+def cmd_visibility(args: argparse.Namespace, ui: UI) -> None:
+    vis_int = VISIBILITY_MAP[args.level]
+    with ui.status(f"Setting visibility to {args.level}…"), _open_client(args) as cl:
+        if not cl.http.is_logged_in:
+            raise exceptions.AuthError("Not logged in")
+        data = cl.visibility(args.target, visibility=vis_int)
+    _print_action_result(ui, f"Updated visibility to {args.level}", data, as_json=args.as_json)
+
+
+def cmd_upload(args: argparse.Namespace, ui: UI) -> None:
+    vis_int = VISIBILITY_MAP[args.visibility]
+    with ui.status(f"Uploading {args.file}…"), _open_client(args) as cl:
+        if not cl.http.is_logged_in:
+            raise exceptions.AuthError("Not logged in")
+        data = cl.upload(
+            args.file,
+            caption=args.caption,
+            auto_tags=args.auto_tags,
+            visibility=vis_int,
+            allow_comment=not args.no_comment,
+            allow_duet=not args.no_duet,
+            allow_stitch=not args.no_stitch,
+            schedule_time=args.schedule,
+            poster_delay=args.poster_delay,
+        )
+    _print_action_result(ui, f"Uploaded {args.file}", data, as_json=args.as_json)
+
+
+def cmd_dm(args: argparse.Namespace, ui: UI) -> None:
+    if not args.dm_action:
+        raise CLIError(
+            "Choose a DM action: list, info, create, read, send, recall, react, mark-read, or typing.",
+            "See: tiktokrapi dm --help",
+        )
+    with ui.status("Talking to TikTok IM…"), _open_client(args) as cl:
+        if not cl.http.is_logged_in:
+            raise exceptions.AuthError("Not logged in")
+        action = args.dm_action
+        if action == "list":
+            resp = cl.direct_conversations(limit=args.limit)
+            cl_page = resp.conversation_list
+            convs = cl_page.conversations if cl_page else []
+            if args.as_json:
+                _json({
+                    "cmd": resp.cmd,
+                    "status_code": resp.status_code,
+                    "error_desc": resp.error_desc,
+                    "has_more": cl_page.has_more if cl_page else False,
+                    "next_cursor": cl_page.next_cursor if cl_page else 0,
+                    "conversations": [asdict(c) for c in convs],
+                })
+                return
+            ui.heading("Conversations", plural(len(convs), "thread"))
+            if not convs:
+                ui.empty("No conversations returned.")
+                return
+            for c in convs:
+                name = clean(c.core_info.name) if c.core_info and c.core_info.name else c.conversation_id
+                print(f"  {name}  {ui.dim(f'short_id={c.conversation_short_id} unread={c.badge_count}')}")
+            return
+        if action == "info":
+            resp = cl.direct_conversation_info(
+                args.conversation_id, conversation_short_id=args.short_id
+            )
+            if args.as_json:
+                _json({
+                    "cmd": resp.cmd,
+                    "status_code": resp.status_code,
+                    "error_desc": resp.error_desc,
+                    "conversation": asdict(resp.conversation_info) if resp.conversation_info else None,
+                })
+                return
+            ui.heading(f"Conversation {args.conversation_id}", f"status {resp.status_code}")
+            if resp.conversation_info:
+                ci = resp.conversation_info
+                print(f"  short_id={ci.conversation_short_id} type={ci.conversation_type} participants={ci.participants_count} unread={ci.badge_count}")
+            return
+        if action == "create":
+            uids = [int(x) for x in args.participants]
+            conv_type = 2 if len(uids) > 2 else 1
+            resp = cl.direct_create_conversation(uids, conversation_type=conv_type, name=args.name)
+            if args.as_json:
+                _json({
+                    "cmd": resp.cmd,
+                    "status_code": resp.status_code,
+                    "error_desc": resp.error_desc,
+                    "result": asdict(resp.create_conversation) if resp.create_conversation else None,
+                })
+                return
+            if resp.status_code == 0 and resp.create_conversation and resp.create_conversation.conversation:
+                ci = resp.create_conversation.conversation
+                print(f"{ui.good('✓')} Conversation {ci.conversation_id} (short_id={ci.conversation_short_id})")
+            else:
+                print(f"{ui.warn('!')} IM returned status={resp.status_code} ({clean(resp.error_desc)})")
+            return
+        if action == "send":
+            resp = cl.direct_send(
+                args.conversation_id,
+                args.text,
+                conversation_short_id=args.short_id,
+            )
+            if args.as_json:
+                _json({
+                    "cmd": resp.cmd,
+                    "status_code": resp.status_code,
+                    "error_desc": resp.error_desc,
+                    "log_id": resp.log_id,
+                    "send_result": asdict(resp.send_result) if resp.send_result else None,
+                })
+                return
+            if resp.status_code == 0:
+                mid = resp.send_result.server_message_id if resp.send_result else 0
+                suffix = f" (msg_id={mid})" if mid else ""
+                print(f"{ui.good('✓')} Sent message to {args.conversation_id}{suffix}")
+            else:
+                print(f"{ui.warn('!')} IM returned status={resp.status_code} ({clean(resp.error_desc)})")
+            return
+        if action == "recall":
+            resp = cl.direct_recall_message(
+                args.conversation_id,
+                conversation_short_id=args.short_id,
+                server_message_id=args.msg_id,
+            )
+            if args.as_json:
+                _json({
+                    "cmd": resp.cmd,
+                    "status_code": resp.status_code,
+                    "error_desc": resp.error_desc,
+                    "recall_result": asdict(resp.recall_result) if resp.recall_result else None,
+                })
+                return
+            if resp.status_code == 0:
+                print(f"{ui.good('✓')} Recalled message {args.msg_id}")
+            else:
+                print(f"{ui.warn('!')} IM returned status={resp.status_code} ({clean(resp.error_desc)})")
+            return
+        if action == "react":
+            resp = cl.direct_react(
+                args.conversation_id,
+                conversation_short_id=args.short_id,
+                server_message_id=args.msg_id,
+                key=args.emoji,
+                remove=args.remove,
+            )
+            if args.as_json:
+                _json({
+                    "cmd": resp.cmd,
+                    "status_code": resp.status_code,
+                    "error_desc": resp.error_desc,
+                    "modify_property": asdict(resp.modify_property) if resp.modify_property else None,
+                })
+                return
+            verb = "Removed reaction" if args.remove else "Reacted"
+            if resp.status_code == 0:
+                print(f"{ui.good('✓')} {verb} {args.emoji} on {args.msg_id}")
+            else:
+                print(f"{ui.warn('!')} IM returned status={resp.status_code} ({clean(resp.error_desc)})")
+            return
+        if action == "mark-read":
+            resp = cl.direct_mark_read(
+                args.conversation_id,
+                conversation_short_id=args.short_id,
+                read_message_index=args.index,
+            )
+            if args.as_json:
+                _json({"cmd": resp.cmd, "status_code": resp.status_code, "error_desc": resp.error_desc})
+                return
+            if resp.status_code == 0:
+                print(f"{ui.good('✓')} Marked {args.conversation_id} as read")
+            else:
+                print(f"{ui.warn('!')} IM returned status={resp.status_code} ({clean(resp.error_desc)})")
+            return
+        if action == "typing":
+            resp = cl.direct_typing(
+                args.conversation_id,
+                conversation_short_id=args.short_id,
+                typing=not args.stop,
+            )
+            if args.as_json:
+                _json({"cmd": resp.cmd, "status_code": resp.status_code, "error_desc": resp.error_desc})
+                return
+            if resp.status_code == 0:
+                print(f"{ui.good('✓')} Sent {'clear-input' if args.stop else 'typing'} status")
+            else:
+                print(f"{ui.warn('!')} IM returned status={resp.status_code} ({clean(resp.error_desc)})")
+            return
+        resp = cl.direct_messages(
+            args.conversation_id,
+            conversation_short_id=args.short_id,
+            limit=args.limit,
+        )
+    page = resp.conversation_messages
+    msgs = page.messages if page else []
+    if args.as_json:
+        _json({
+            "cmd": resp.cmd,
+            "status_code": resp.status_code,
+            "error_desc": resp.error_desc,
+            "log_id": resp.log_id,
+            "has_more": page.has_more if page else False,
+            "next_cursor": page.next_cursor if page else 0,
+            "messages": [asdict(m) for m in msgs],
+        })
+        return
+    ui.heading(f"Conversation {args.conversation_id}", plural(len(msgs), "message"))
+    if not msgs:
+        ui.empty(f"No messages decoded (status={resp.status_code}, {len(resp.body_raw)} bytes).")
+        return
+    for m in msgs:
+        print(f"  {ui.dim(str(m.sender)):<20} {clean(m.text)}  {ui.dim(f'id={m.server_message_id}')}")
+
+
+def cmd_doctor(args: argparse.Namespace, ui: UI) -> None:
+    node_bin = shutil.which("node")
+    node_ver = ""
+    if node_bin:
+        proc = subprocess.run([node_bin, "--version"], capture_output=True, text=True, check=False)
+        node_ver = proc.stdout.strip()
+
+    signer_ok = False
+    signer_err = ""
+    try:
+        s = Signer("Mozilla/5.0")
+        signer_ok = s.ping()
+        s.close()
+    except Exception as exc:
+        signer_err = str(exc)
+
+    settings_path = Path(args.settings)
+    settings_exists = settings_path.exists()
+    settings_valid = False
+    has_sessionid = False
+    if settings_exists:
+        try:
+            loaded = ClientSettings.load(settings_path)
+            settings_valid = True
+            has_sessionid = bool(loaded.cookies.get("sessionid") or loaded.cookies.get("sid_tt"))
+        except Exception:
+            settings_valid = False
+
+    session_live: bool | None = None
+    if args.online and signer_ok and settings_valid and has_sessionid:
+        with ui.status("Checking live TikTok session…"), _open_client(args) as cl:
+            session_live = cl.is_session_valid()
+
+    report = {
+        "version": __version__,
+        "python": platform.python_version(),
+        "node": node_ver or None,
+        "signer_ok": signer_ok,
+        "signer_error": signer_err or None,
+        "settings_file": str(settings_path),
+        "settings_exists": settings_exists,
+        "settings_valid": settings_valid,
+        "has_sessionid": has_sessionid,
+        "session_live": session_live,
+    }
+    if args.as_json:
+        _json(report)
+        return
+    ui.heading("tiktokrapi doctor", f"v{__version__}")
+    rows = [
+        ("Python", platform.python_version()),
+        ("Node.js", node_ver or ui.bad("not found")),
+        ("Signer", ui.good("ready") if signer_ok else ui.bad(signer_err or "failed")),
+        ("Settings", f"{settings_path} ({'valid' if settings_valid else 'invalid'})" if settings_exists else ui.dim(f"{settings_path} (not found)")),
+        ("Session", ui.good("sessionid present") if has_sessionid else ui.dim("anonymous")),
+    ]
+    if session_live is not None:
+        rows.append(("Live check", ui.good("authenticated") if session_live else ui.bad("expired or rejected")))
+    ui.fields(rows)
 
 
 def cmd_transcript(args: argparse.Namespace, ui: UI) -> None:
@@ -568,8 +1396,13 @@ def _login_qr(args: argparse.Namespace, ui: UI, path: str) -> None:
         def on_qr(qr: Any) -> None:
             modules = qr_modules(qr.qrcode_png) if ui.color else None
             size = shutil.get_terminal_size()
-            drawn = bool(modules) and len(modules) + 4 <= size.columns and (len(modules) + 5) // 2 + 3 <= size.lines
-            if drawn:
+            drawn = (
+                modules is not None
+                and bool(modules)
+                and len(modules) + 4 <= size.columns
+                and (len(modules) + 5) // 2 + 3 <= size.lines
+            )
+            if drawn and modules is not None:
                 status.print(f"{render_qr(modules)}\n\nScan this code with the TikTok app on your phone.")
             if qr_out or not drawn:
                 image = qr.save_png(qr_out or DEFAULT_QR_FILE)
@@ -664,7 +1497,7 @@ class _RootParser(_Parser):
         lines = ["TikTok from your terminal.", "", f"{ui.bold('Usage')}  tiktokrapi <command> [options]"]
         for group, commands in COMMANDS.items():
             lines += ["", ui.bold(group)]
-            lines += [f"  {f'{name} {arguments}':<21}{ui.dim(about)}" for name, arguments, about in commands]
+            lines += [f"  {f'{name} {arguments}':<26}{ui.dim(about)}" for name, arguments, about in commands]
         lines += ["", ui.bold("Options for every command")]
         for flag, about in (
             ("--settings <file>", f"Session file to use (default: {DEFAULT_SETTINGS})"),
@@ -673,7 +1506,7 @@ class _RootParser(_Parser):
             ("--debug", "Show full error details"),
             ("--version", "Show the version"),
         ):
-            lines.append(f"  {flag:<21}{ui.dim(about)}")
+            lines.append(f"  {flag:<26}{ui.dim(about)}")
         lines += ["", ui.bold("Examples"), *(f"  {e}" for e in EXAMPLES), "",
                   "<link> can be a full link, a vm.tiktok.com short link, or a post ID.",
                   "Run tiktokrapi <command> --help for the options of one command.", ""]
@@ -727,6 +1560,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p = command("search", cmd_search, json_out=True)
     p.add_argument("keyword", metavar="words", help="what to search for; quote more than one word")
     p.add_argument("--users", action="store_true", help="search accounts instead of videos")
+    p.add_argument("--live", action="store_true", help="search currently broadcasting LIVE streams")
+    p.add_argument("--suggest", action="store_true", help="show autocomplete search suggestions")
     p.add_argument("--count", type=int, metavar="n", default=10, help="how many results to load (default: 10)")
 
     p = command("hashtag", cmd_hashtag, json_out=True)
@@ -736,18 +1571,171 @@ def _build_parser() -> argparse.ArgumentParser:
     p = command("fyp", cmd_fyp, json_out=True)
     p.add_argument("--count", type=int, metavar="n", default=10, help="how many videos to load (default: 10)")
 
-    command("download", cmd_download, link=any_post, out=True)
+    p = command("explore", cmd_explore, json_out=True)
+    p.add_argument("--category", default="120", help="category ID or name (default: 120 = All)")
+    p.add_argument("--categories", action="store_true", help="list available Explore categories")
+    p.add_argument("--count", type=int, metavar="n", default=10, help="how many videos to load (default: 10)")
+
+    p = command("live", cmd_live, json_out=True)
+    p.add_argument("target", nargs="?", default=None, help="@username or numeric room ID")
+    p.add_argument("--watch", metavar="target", default=None, help="stream real-time LIVE chat/gifts/likes/viewers (@user or room ID)")
+    p.add_argument("--seconds", type=float, metavar="s", default=0.0, help="stop --watch after s seconds (0 = until Ctrl-C or --count)")
+    p.add_argument("--search", metavar="words", default=None, help="search active LIVE streams")
+    p.add_argument("--check", metavar="room_ids", default=None, help="comma-separated room IDs to check alive status")
+    p.add_argument("--batch", metavar="room_ids", default=None, help="comma-separated room IDs to fetch in batch")
+    p.add_argument("--gifts", metavar="room_id", default=None, help="list LIVE gifts for a room ID")
+    p.add_argument("--count", type=int, metavar="n", default=10, help="max results for --search, --gifts, or --watch (0 = unlimited for --watch)")
+
+    p = command("playlist", cmd_playlist, json_out=True)
+    p.add_argument("target", help="@username (list playlists) or numeric playlist ID (list videos)")
+    p.add_argument("--count", type=int, metavar="n", default=10, help="how many items to load (default: 10)")
+
+    p = command("related", cmd_related, link=any_post, json_out=True)
+    p.add_argument("--count", type=int, metavar="n", default=10, help="how many related videos to load")
+
+    for name, fn, noun in (
+        ("followers", cmd_followers, "followers"),
+        ("following", cmd_following, "accounts"),
+        ("liked", cmd_liked, "videos"),
+        ("reposts", cmd_reposts, "videos"),
+    ):
+        p = command(name, fn, json_out=True)
+        p.add_argument("username", metavar="name", help="TikTok username, with or without @ (or video link with --reposters)")
+        p.add_argument("--count", type=int, metavar="n", default=20, help=f"how many {noun} to load (default: 20)")
+        if name == "reposts":
+            p.add_argument("--reposters", action="store_true", help="list users who reposted the given video ID/URL")
+
+    p = command("saved", cmd_saved, json_out=True)
+    p.add_argument("--count", type=int, metavar="n", default=20, help="how many saved videos to load")
+
+    p = command("following-feed", cmd_following_feed, json_out=True)
+    p.add_argument("--count", type=int, metavar="n", default=12, help="how many videos to load")
+
+    p = command("download", cmd_download, out=True)
+    p.add_argument("target", metavar="link", nargs="?", default=None, help=any_post)
+    p.add_argument("--user", metavar="name", default=None, help="batch download posts from @username")
+    p.add_argument("--hashtag", metavar="tag", default=None, help="batch download videos for #hashtag")
+    p.add_argument("--playlist", metavar="id", default=None, help="batch download videos in playlist ID")
+    p.add_argument("--from-file", metavar="file", default=None, help="batch download links listed in a file")
+    p.add_argument("--count", type=int, metavar="n", default=10, help="max items in batch mode (default: 10)")
+    p.add_argument("--archive", metavar="file", default=None, help="track downloaded video IDs and skip duplicates")
+    p.add_argument("--skip-existing", action="store_true", help="skip files that already exist on disk")
+
     p = command("photo", cmd_photo, link=any_post, out=True)
     p.add_argument("--audio", action="store_true", help="also save the sound as MP3")
-    p = command("music", cmd_music, out=True)
+
+    p = command("music", cmd_music, json_out=True, out=True)
     p.add_argument("music_id", metavar="id", help="sound ID, shown by: tiktokrapi video <link>")
+    p.add_argument("--videos", action="store_true", help="list videos using this sound instead of downloading MP3")
+    p.add_argument("--count", type=int, metavar="n", default=10, help="how many videos when using --videos")
+
     p = command("transcript", cmd_transcript, link=any_post)
     p.add_argument("--lang", metavar="code", default=None, help="preferred language, such as eng")
     p.add_argument("--vtt", action="store_true", help="keep the timestamps (WebVTT format)")
 
+    p = command("upload", cmd_upload, json_out=True)
+    p.add_argument("file", help="path to video file to upload")
+    p.add_argument("--caption", default="", help="post caption (max 2200 chars)")
+    p.add_argument("--visibility", choices=("public", "friends", "private"), default="public",
+                   help="who can see the video (default: public)")
+    p.add_argument("--schedule", type=int, metavar="seconds", default=0,
+                   help="delay in seconds to schedule (900-864000)")
+    p.add_argument("--auto-tags", action="store_true", help="auto-extract #hashtags and @mentions from caption")
+    p.add_argument("--no-comment", action="store_true", help="disable comments")
+    p.add_argument("--no-duet", action="store_true", help="disable duets")
+    p.add_argument("--no-stitch", action="store_true", help="disable stitch")
+    p.add_argument("--poster-delay", type=int, metavar="ms", default=0, help="cover frame offset in ms")
+
+    command("delete", cmd_delete, link=any_post, json_out=True)
+
+    p = command("visibility", cmd_visibility, link=any_post, json_out=True)
+    p.add_argument("level", choices=("public", "friends", "private"), help="new visibility level")
+
+    p = command("like", cmd_like, link=any_post, json_out=True)
+    p.add_argument("--undo", action="store_true", help="unlike instead of like")
+
+    p = command("favorite", cmd_favorite, link=any_post, json_out=True)
+    p.add_argument("--undo", action="store_true", help="remove from favorites instead of adding")
+
+    p = command("follow", cmd_follow, json_out=True)
+    p.add_argument("username", metavar="name", help="TikTok username, with or without @")
+    p.add_argument("--undo", action="store_true", help="unfollow instead of follow")
+
+    p = command("comment", cmd_comment, link=any_post, json_out=True)
+    p.add_argument("text", help="comment text to post")
+    p.add_argument("--reply-to", metavar="cid", default=None, help="reply to an existing comment ID")
+
+    dm = command("dm", cmd_dm, json_out=True)
+    dm_sub = dm.add_subparsers(dest="dm_action", metavar="action", parser_class=_Parser)
+
+    dm_list = dm_sub.add_parser("list", description="List DM conversations (cmd=2006).")
+    dm_list.add_argument("--limit", type=int, default=20, help="how many threads to load")
+    dm_list.add_argument("--json", action="store_true", dest="as_json", help="print the raw data as JSON")
+    add_shared(dm_list)
+
+    dm_info = dm_sub.add_parser("info", description="Fetch conversation metadata (cmd=608).")
+    dm_info.add_argument("conversation_id", help="conversation ID")
+    dm_info.add_argument("--short-id", type=int, required=True, help="conversation_short_id")
+    dm_info.add_argument("--json", action="store_true", dest="as_json", help="print the raw data as JSON")
+    add_shared(dm_info)
+
+    dm_create = dm_sub.add_parser("create", description="Create a 1:1 or group conversation (cmd=609).")
+    dm_create.add_argument("participants", nargs="+", help="numeric participant user IDs")
+    dm_create.add_argument("--name", default="", help="optional group name")
+    dm_create.add_argument("--json", action="store_true", dest="as_json", help="print the raw data as JSON")
+    add_shared(dm_create)
+
+    dm_send = dm_sub.add_parser("send", description="Send a direct message (cmd=100).")
+    dm_send.add_argument("conversation_id", help="conversation ID from tiktokrapi dm list --json")
+    dm_send.add_argument("text", help="message text")
+    dm_send.add_argument("--short-id", type=int, required=True, help="conversation_short_id")
+    dm_send.add_argument("--json", action="store_true", dest="as_json", help="print the raw data as JSON")
+    add_shared(dm_send)
+
+    dm_read = dm_sub.add_parser("read", description="Fetch messages in a conversation (cmd=301).")
+    dm_read.add_argument("conversation_id", help="conversation ID")
+    dm_read.add_argument("--short-id", type=int, required=True, help="conversation_short_id")
+    dm_read.add_argument("--limit", type=int, default=20, help="how many messages to load")
+    dm_read.add_argument("--json", action="store_true", dest="as_json", help="print the raw data as JSON")
+    add_shared(dm_read)
+
+    dm_recall = dm_sub.add_parser("recall", description="Unsend/recall a sent DM (cmd=702).")
+    dm_recall.add_argument("conversation_id", help="conversation ID")
+    dm_recall.add_argument("--short-id", type=int, required=True, help="conversation_short_id")
+    dm_recall.add_argument("--msg-id", type=int, required=True, help="server_message_id to recall")
+    dm_recall.add_argument("--json", action="store_true", dest="as_json", help="print the raw data as JSON")
+    add_shared(dm_recall)
+
+    dm_react = dm_sub.add_parser("react", description="Add or remove a DM reaction (cmd=705).")
+    dm_react.add_argument("conversation_id", help="conversation ID")
+    dm_react.add_argument("emoji", help="reaction key / emoji")
+    dm_react.add_argument("--short-id", type=int, required=True, help="conversation_short_id")
+    dm_react.add_argument("--msg-id", type=int, required=True, help="server_message_id")
+    dm_react.add_argument("--remove", action="store_true", help="remove instead of add")
+    dm_react.add_argument("--json", action="store_true", dest="as_json", help="print the raw data as JSON")
+    add_shared(dm_react)
+
+    dm_mark = dm_sub.add_parser("mark-read", description="Mark a conversation as read (cmd=604).")
+    dm_mark.add_argument("conversation_id", help="conversation ID")
+    dm_mark.add_argument("--short-id", type=int, required=True, help="conversation_short_id")
+    dm_mark.add_argument("--index", type=int, default=0, help="read_message_index")
+    dm_mark.add_argument("--json", action="store_true", dest="as_json", help="print the raw data as JSON")
+    add_shared(dm_mark)
+
+    dm_typing = dm_sub.add_parser("typing", description="Send typing / clear-input indicator (cmd=411).")
+    dm_typing.add_argument("conversation_id", help="conversation ID")
+    dm_typing.add_argument("--short-id", type=int, required=True, help="conversation_short_id")
+    dm_typing.add_argument("--stop", action="store_true", help="send CLEAR_INPUT instead of TYPING")
+    dm_typing.add_argument("--json", action="store_true", dest="as_json", help="print the raw data as JSON")
+    add_shared(dm_typing)
+
     command("me", cmd_me, json_out=True)
     p = command("inbox", cmd_inbox, json_out=True)
     p.add_argument("--limit", type=int, metavar="n", default=20, help="how many messages to load (default: 20)")
+    p = command("notifications", cmd_notifications, json_out=True)
+    p.add_argument("--counts", action="store_true", help="show unread notification counts per group")
+    p = command("doctor", cmd_doctor, json_out=True)
+    p.add_argument("--online", action="store_true", help="also verify the saved session live against TikTok")
 
     def add_save(p: argparse.ArgumentParser) -> None:
         p.add_argument("--save", metavar="file", default=argparse.SUPPRESS,
@@ -802,7 +1790,11 @@ def _explain(exc: Exception, args: argparse.Namespace) -> tuple[str, str]:
     logging_in = args.run is cmd_login
     if isinstance(exc, CLIError):
         return text, exc.hint
-    if isinstance(exc, CurlError):
+    if isinstance(exc, exceptions.PrivateAccount):
+        return "This account or post is private.", "Log in with an approved account to view it."
+    if isinstance(exc, exceptions.ActionBlocked):
+        return text, "TikTok rejected this action; slow down or check the account status."
+    if isinstance(exc, (CurlError, exceptions.NetworkError)):
         return "Could not reach TikTok.", "Check your internet connection" + (" and the --proxy address." if args.proxy else ".")
     if isinstance(exc, (exceptions.SignatureError, exceptions.RateLimited)):
         return ("TikTok did not answer this request, usually because it is limiting your connection.",

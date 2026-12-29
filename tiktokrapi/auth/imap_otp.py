@@ -67,10 +67,12 @@ class IMAPOTPPoller:
             # walk newest first
             for msg_id in reversed(ids[-10:]):
                 typ, msg_data = imap.fetch(msg_id, "(RFC822)")
-                if typ != "OK":
+                if typ != "OK" or not msg_data:
                     continue
-                raw = msg_data[0][1]
-                msg = message_from_bytes(raw)
+                first = msg_data[0]
+                if not isinstance(first, tuple) or len(first) < 2 or not isinstance(first[1], (bytes, bytearray)):
+                    continue
+                msg = message_from_bytes(first[1])
                 subject = msg.get("Subject", "")
                 if subject_contains and subject_contains.lower() not in subject.lower():
                     continue

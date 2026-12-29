@@ -1,10 +1,30 @@
 """Minimal zero-dependency protobuf codec for TikTok / ByteDance IM.
 
-All field tags and wire types verified directly from `tiktok-48-4-2.apk` (`classes9.dex`:
-`com.bytedance.im.core.proto.{Request,RequestBody,Response,ResponseBody,
-MessagesPerUserComboRequestBody,MessagesPerUserInboxRequest,
-MessagesPerUserComboResponseBody,MessagePerUserInboxResponse,
-SendMessageRequestBody,MessagesInConversationRequestBody}`).
+All command IDs, wire types, field tags, and enum values verified directly from
+`tiktok-48-4-2.apk`:
+  - `classes9.dex`: `Request`, `RequestBody` (`X.0HZq`), `Response`, `ResponseBody`,
+    `MessagesPerUserComboRequestBody`, `MessagesPerUserInboxRequest`,
+    `MessagesPerUserComboResponseBody`, `MessagePerUserInboxResponse`,
+    `SendMessageRequestBody`, `MessagesInConversationRequestBody`,
+    `CreateConversationV2RequestBody`, `GetConversationInfoV2RequestBody`,
+    `GetUserConversationListRequestBody`, `MarkConversationReadRequestBody`,
+    `DeleteConversationRequestBody`, `DeleteMessageRequestBody`,
+    `RecallMessageRequestBody`, `ModifyMessagePropertyRequestBody`,
+    `SendInputStatusRequestBody`, `X.0Hdd` (`InputStatus`), `X.0Hdf` (`InputStatusScene`),
+    `X.0Hfa` (`ConversationSortType`).
+  - `classes8.dex`: `X.0EZw` (`ConversationType`).
+  - `classes11.dex`: `MessageBody`, `ConversationInfoV2`, `ConversationCoreInfo`.
+  - `classes12.dex`: `GetConversationInfoV2ResponseBody` adapter (`X.0Mya`).
+  - `classes13.dex` & `classes41.dex`: `SendMessageResponseBody` (`X.1P9I`),
+    `MessagesInConversationResponseBody` (`X.1P9d`),
+    `GetUserConversationListResponseBody` (`X.1P9Q`),
+    `ModifyMessagePropertyResponseBody` (`X.1P9O`),
+    `ModifyPropertyBody`, `ModifyPropertyContent`,
+    `X.1P9B` (`ModifyPropertyOperation`), `X.1P8z` (`MessageReactionType`),
+    `X.1P8y` (`ModifyPropertyStatus`), `X.1PFT` (`InboxPageCategory`),
+    `X.1OqQ` (`FilterReason`).
+  - `classes20.dex`: `CreateConversationV2ResponseBody` adapter (`X.0gGO`).
+  - `classes25.dex`: `RecallMessageResponseBody` adapter (`X.0qMI`).
 """
 from __future__ import annotations
 
@@ -20,11 +40,79 @@ WIRE_FIXED64 = 1
 WIRE_BYTES = 2
 WIRE_FIXED32 = 5
 
-# Verified command IDs / RequestBody & ResponseBody field tags
+# Verified command IDs / RequestBody & ResponseBody field tags (`classes9.dex`)
 CMD_SEND_MESSAGE = 100
 CMD_GET_MESSAGES_BY_USER = 200
 CMD_GET_MESSAGES_BY_USER_COMBO = 204
 CMD_MESSAGES_IN_CONVERSATION = 301
+CMD_SEND_INPUT_STATUS = 411
+CMD_DELETE_CONVERSATION = 603
+CMD_MARK_CONVERSATION_READ = 604
+CMD_GET_CONVERSATION_INFO_V2 = 608
+CMD_CREATE_CONVERSATION_V2 = 609
+CMD_GET_CONVERSATION_INFO_LIST_V2 = 610
+CMD_BATCH_MARK_CONVERSATION_READ = 613
+CMD_DELETE_MESSAGE = 701
+CMD_RECALL_MESSAGE = 702
+CMD_MODIFY_MESSAGE_PROPERTY = 705
+CMD_GET_STRANGER_CONVERSATION_LIST = 1000
+CMD_GET_STRANGER_MESSAGES = 1001
+CMD_GET_USER_CONVERSATION_LIST = 2006
+CMD_PIN_MESSAGE = 2203
+CMD_UNPIN_MESSAGE = 2204
+CMD_GET_PIN_MESSAGES = 2205
+
+# Verified enum constants (`tiktok-48-4-2.apk`)
+# ConversationType (`classes8.dex`, X.0EZw)
+CONV_TYPE_UNKNOWN = 0
+CONV_TYPE_ONE_TO_ONE = 1
+CONV_TYPE_GROUP = 2
+
+# ConversationSortType (`classes9.dex`, X.0Hfa)
+SORT_JOIN_TIME = 1
+SORT_CREATED_TIME = 2
+SORT_GROUP_NAME = 3
+SORT_ACTIVE_TIME = 4
+
+# InputStatus (`classes9.dex`, X.0Hdd)
+INPUT_STATUS_TYPING = 3
+INPUT_STATUS_CLEAR = 4
+
+# InputStatusScene (`classes9.dex`, X.0Hdf)
+INPUT_SCENE_UNKNOWN = 0
+INPUT_SCENE_SMART_REPLY_USER = 1
+INPUT_SCENE_SMART_REPLY_CREATOR = 2
+
+# ModifyPropertyOperation (`classes41.dex`, X.1P9B)
+PROP_OP_ADD = 0
+PROP_OP_REMOVE = 1
+
+# MessageReactionType (`classes41.dex`, X.1P8z)
+REACTION_TYPE_UNKNOWN = 0
+REACTION_TYPE_LEGACY_EMOJI = 1
+REACTION_TYPE_EMOJI = 2
+REACTION_TYPE_AI_MOJI = 3
+
+# ModifyPropertyStatus (`classes41.dex`, X.1P8y)
+MODIFY_PROPERTY_SUCCESS = 0
+MODIFY_PROPERTY_REPEAT_REQUEST = 1
+MODIFY_PROPERTY_INVALID_LENGTH = 2
+MODIFY_PROPERTY_INVALID_REQUEST = 3
+MODIFY_PROPERTY_CALLBACK_ERROR = 4
+MODIFY_PROPERTY_INTERNAL_ERROR = 500
+
+# InboxPageCategory (`classes41.dex`, X.1PFT)
+INBOX_CATEGORY_NORMAL = 1
+INBOX_CATEGORY_STRANGER_REQUEST = 2
+INBOX_CATEGORY_STRANGER_FILTERED = 3
+
+# FilterReason (`classes41.dex`, X.1OqQ)
+FILTER_REASON_NONE = 0
+FILTER_REASON_RISK = 1
+FILTER_REASON_KEYWORD = 2
+FILTER_REASON_CONTENT_RISK = 3
+FILTER_REASON_HARASSER = 4
+FILTER_REASON_USER_BANNED = 5
 
 
 def encode_varint(value: int) -> bytes:
@@ -64,6 +152,10 @@ def _tag(field_num: int, wire_type: int) -> bytes:
 
 def field_varint(field_num: int, value: int) -> bytes:
     return _tag(field_num, WIRE_VARINT) + encode_varint(value)
+
+
+def field_bool(field_num: int, value: bool) -> bytes:
+    return field_varint(field_num, 1 if value else 0)
 
 
 def field_bytes(field_num: int, data: bytes) -> bytes:
@@ -115,6 +207,11 @@ def decode_fields(buf: bytes) -> list[tuple[int, int, Any]]:
     return fields
 
 
+# ---------------------------------------------------------------------------
+# Request Encoders
+# ---------------------------------------------------------------------------
+
+
 def encode_request_envelope(
     *,
     cmd: int,
@@ -159,7 +256,7 @@ def encode_messages_per_user_combo_body(
     cursor: int = 0,
     limit: int = 50,
 ) -> bytes:
-    """Encode `MessagesPerUserComboRequestBody` (tag 1: repeated MessagesPerUserInboxRequest)."""
+    """Encode `MessagesPerUserComboRequestBody` (cmd=204)."""
     parts = []
     for inbox_type in inbox_types:
         inbox_req = (
@@ -176,7 +273,7 @@ def encode_send_message_body(
     conversation_id: str,
     conversation_short_id: int,
     text: str,
-    conversation_type: int = 1,
+    conversation_type: int = CONV_TYPE_ONE_TO_ONE,
     message_type: int = 7,
     ticket: str = "",
     client_message_id: str | None = None,
@@ -203,7 +300,7 @@ def encode_messages_in_conversation_body(
     *,
     conversation_id: str,
     conversation_short_id: int,
-    conversation_type: int = 1,
+    conversation_type: int = CONV_TYPE_ONE_TO_ONE,
     direction: int = 1,
     anchor_index: int = 0,
     limit: int = 50,
@@ -217,6 +314,255 @@ def encode_messages_in_conversation_body(
         field_varint(5, anchor_index),
         field_varint(6, limit),
     ])
+
+
+def encode_get_user_conversation_list_body(
+    *,
+    sort_type: int = SORT_ACTIVE_TIME,
+    cursor: int = 0,
+    con_type: int | None = None,
+    limit: int = 50,
+    include_role: int | None = None,
+    exclude_role: int | None = None,
+    include_removed_group: bool | None = None,
+    with_cold: bool | None = None,
+) -> bytes:
+    """Encode `GetUserConversationListRequestBody` (cmd=2006, verified `classes9.dex`)."""
+    parts = [
+        field_varint(1, sort_type),
+        field_varint(2, cursor),
+    ]
+    if con_type is not None:
+        parts.append(field_varint(3, con_type))
+    parts.append(field_varint(4, limit))
+    if include_role is not None:
+        parts.append(field_varint(5, include_role))
+    if exclude_role is not None:
+        parts.append(field_varint(6, exclude_role))
+    if include_removed_group is not None:
+        parts.append(field_bool(7, include_removed_group))
+    if with_cold is not None:
+        parts.append(field_bool(8, with_cold))
+    return b"".join(parts)
+
+
+def encode_get_conversation_info_v2_body(
+    *,
+    conversation_id: str,
+    conversation_short_id: int,
+    conversation_type: int = CONV_TYPE_ONE_TO_ONE,
+    ext: dict[str, str] | None = None,
+) -> bytes:
+    """Encode `GetConversationInfoV2RequestBody` (cmd=608, verified `classes9.dex`)."""
+    parts = [
+        field_str(1, conversation_id),
+        field_varint(2, conversation_short_id),
+        field_varint(3, conversation_type),
+    ]
+    if ext:
+        parts.append(field_map_str_str(4, ext))
+    return b"".join(parts)
+
+
+def encode_create_conversation_v2_body(
+    *,
+    participants: list[int],
+    conversation_type: int = CONV_TYPE_ONE_TO_ONE,
+    persistent: bool = True,
+    idempotent_id: str = "",
+    name: str = "",
+    avatar_uri: str = "",
+    description: str = "",
+    biz: str = "",
+    channel: str = "",
+    biz_ext: dict[str, str] | None = None,
+    ext: dict[str, str] | None = None,
+) -> bytes:
+    """Encode `CreateConversationV2RequestBody` (cmd=609, verified `classes9.dex`)."""
+    if not participants:
+        raise ValueError("participants must contain at least one numeric user ID")
+    parts = [field_varint(1, conversation_type)]
+    for uid in participants:
+        parts.append(field_varint(2, int(uid)))
+    parts.append(field_bool(3, persistent))
+    if idempotent_id:
+        parts.append(field_str(4, idempotent_id))
+    if name:
+        parts.append(field_str(6, name))
+    if avatar_uri:
+        parts.append(field_str(7, avatar_uri))
+    if description:
+        parts.append(field_str(8, description))
+    if biz_ext:
+        parts.append(field_map_str_str(11, biz_ext))
+    if biz:
+        parts.append(field_str(12, biz))
+    if channel:
+        parts.append(field_str(13, channel))
+    if ext:
+        parts.append(field_map_str_str(14, ext))
+    return b"".join(parts)
+
+
+def encode_mark_conversation_read_body(
+    *,
+    conversation_id: str,
+    conversation_short_id: int,
+    conversation_type: int = CONV_TYPE_ONE_TO_ONE,
+    read_message_index: int = 0,
+    conv_unread_count: int = 0,
+    total_unread_count: int = 0,
+    read_message_index_v2: int = 0,
+    read_badge_count: int = 0,
+    ticket: str = "",
+    server_message_id: int = 0,
+) -> bytes:
+    """Encode `MarkConversationReadRequestBody` (cmd=604, verified `classes9.dex`)."""
+    parts = [
+        field_str(1, conversation_id),
+        field_varint(2, conversation_short_id),
+        field_varint(3, conversation_type),
+        field_varint(4, read_message_index),
+    ]
+    if conv_unread_count:
+        parts.append(field_varint(5, conv_unread_count))
+    if total_unread_count:
+        parts.append(field_varint(6, total_unread_count))
+    if read_message_index_v2:
+        parts.append(field_varint(7, read_message_index_v2))
+    if read_badge_count:
+        parts.append(field_varint(8, read_badge_count))
+    if ticket:
+        parts.append(field_str(9, ticket))
+    if server_message_id:
+        parts.append(field_varint(10, server_message_id))
+    return b"".join(parts)
+
+
+def encode_delete_conversation_body(
+    *,
+    conversation_id: str,
+    conversation_short_id: int,
+    conversation_type: int = CONV_TYPE_ONE_TO_ONE,
+    last_message_index: int = 0,
+) -> bytes:
+    """Encode `DeleteConversationRequestBody` (cmd=603, verified tags 1-4 `classes9.dex`)."""
+    parts = [
+        field_str(1, conversation_id),
+        field_varint(2, conversation_short_id),
+        field_varint(3, conversation_type),
+    ]
+    if last_message_index:
+        parts.append(field_varint(4, last_message_index))
+    return b"".join(parts)
+
+
+def encode_delete_message_body(
+    *,
+    conversation_id: str,
+    conversation_short_id: int,
+    message_id: int,
+    conversation_type: int = CONV_TYPE_ONE_TO_ONE,
+) -> bytes:
+    """Encode `DeleteMessageRequestBody` (cmd=701, verified `classes9.dex`)."""
+    return b"".join([
+        field_str(1, conversation_id),
+        field_varint(2, conversation_short_id),
+        field_varint(3, conversation_type),
+        field_varint(4, message_id),
+    ])
+
+
+def encode_recall_message_body(
+    *,
+    conversation_id: str,
+    conversation_short_id: int,
+    server_message_id: int,
+    conversation_type: int = CONV_TYPE_ONE_TO_ONE,
+    inbox_type: int = 0,
+) -> bytes:
+    """Encode `RecallMessageRequestBody` (cmd=702, verified `classes9.dex`)."""
+    return b"".join([
+        field_str(1, conversation_id),
+        field_varint(2, conversation_short_id),
+        field_varint(3, conversation_type),
+        field_varint(4, server_message_id),
+        field_varint(5, inbox_type),
+    ])
+
+
+def encode_modify_message_property_body(
+    *,
+    conversation_id: str,
+    conversation_short_id: int,
+    server_message_id: int,
+    key: str,
+    value: str = "",
+    operation: int = PROP_OP_ADD,
+    reaction_type: int = REACTION_TYPE_EMOJI,
+    idempotent_id: str = "",
+    client_message_id: str = "",
+    conversation_type: int = CONV_TYPE_ONE_TO_ONE,
+    ticket: str = "",
+) -> bytes:
+    """Encode `ModifyMessagePropertyRequestBody` (cmd=705, verified `classes9.dex` & `classes41.dex`)."""
+    content_parts = [
+        field_varint(1, operation),
+        field_str(2, key),
+    ]
+    if value:
+        content_parts.append(field_str(3, value))
+    if idempotent_id:
+        content_parts.append(field_str(4, idempotent_id))
+    content_parts.append(field_varint(5, reaction_type))
+    content_bytes = b"".join(content_parts)
+
+    prop_body_parts = [
+        field_str(1, conversation_id),
+        field_varint(2, conversation_type),
+        field_varint(3, conversation_short_id),
+        field_varint(4, server_message_id),
+    ]
+    if client_message_id:
+        prop_body_parts.append(field_str(5, client_message_id))
+    prop_body_parts.append(field_bytes(6, content_bytes))
+    prop_body_bytes = b"".join(prop_body_parts)
+
+    req_parts = [field_bytes(1, prop_body_bytes)]
+    if ticket:
+        req_parts.append(field_str(2, ticket))
+    return b"".join(req_parts)
+
+
+def encode_send_input_status_body(
+    *,
+    conversation_id: str,
+    conversation_short_id: int,
+    status: int = INPUT_STATUS_TYPING,
+    conversation_type: int = CONV_TYPE_ONE_TO_ONE,
+    scene: int = INPUT_SCENE_UNKNOWN,
+    stay_time: int = 0,
+    extra: dict[str, str] | None = None,
+) -> bytes:
+    """Encode `SendInputStatusRequestBody` (cmd=411, verified `classes9.dex`)."""
+    parts = [
+        field_str(1, conversation_id),
+        field_varint(2, conversation_type),
+        field_varint(3, conversation_short_id),
+        field_varint(4, status),
+    ]
+    if extra:
+        parts.append(field_map_str_str(5, extra))
+    if scene:
+        parts.append(field_varint(6, scene))
+    if stay_time:
+        parts.append(field_varint(7, stay_time))
+    return b"".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# Decoded Data Models & Decoders
+# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -249,6 +595,138 @@ class DirectMessage:
         except Exception:
             pass
         return self.content
+
+
+@dataclass
+class ConversationCoreInfo:
+    """Decoded `com.bytedance.im.core.proto.ConversationCoreInfo` (`classes11.dex`)."""
+
+    conversation_id: str = ""
+    conversation_short_id: int = 0
+    conversation_type: int = 0
+    info_version: int = 0
+    name: str = ""
+    desc: str = ""
+    icon: str = ""
+    inbox_type: int = 0
+    notice: str = ""
+    ext: dict[str, str] = field(default_factory=dict)
+    owner: int = 0
+    sec_owner: str = ""
+    creator_uid: int = 0
+
+
+@dataclass
+class ConversationInfo:
+    """Decoded `com.bytedance.im.core.proto.ConversationInfoV2` (`classes11.dex`)."""
+
+    conversation_id: str = ""
+    conversation_short_id: int = 0
+    conversation_type: int = 0
+    ticket: str = ""
+    participants_count: int = 0
+    is_participant: bool = False
+    inbox_type: int = 0
+    badge_count: int = 0
+    badge_count_v2: int = 0
+    badge_version: int = 0
+    rank_version: int = 0
+    core_info: ConversationCoreInfo | None = None
+
+
+@dataclass
+class SendMessageResult:
+    """Decoded `SendMessageResponseBody` (cmd=100, `classes13.dex` / `X.1P9I`)."""
+
+    server_message_id: int = 0
+    extra_info: str = ""
+    status: int = 0
+    client_message_id: str = ""
+    check_code: int = 0
+    check_message: str = ""
+    filtered_content: str = ""
+    is_async_send: bool = False
+    new_ticket: str = ""
+    conversation: ConversationInfo | None = None
+    inbox_page_category: int = INBOX_CATEGORY_NORMAL
+    filter_reason: int = FILTER_REASON_NONE
+
+
+@dataclass
+class ConversationMessagesPage:
+    """Decoded `MessagesInConversationResponseBody` (cmd=301, `classes13.dex` / `X.1P9d`)."""
+
+    messages: list[DirectMessage] = field(default_factory=list)
+    next_cursor: int = 0
+    has_more: bool = False
+    messages_pb: list[bytes] = field(default_factory=list)
+
+
+@dataclass
+class ConversationListPage:
+    """Decoded `GetUserConversationListResponseBody` (cmd=2006, `classes13.dex` / `X.1P9Q`)."""
+
+    conversations: list[ConversationInfo] = field(default_factory=list)
+    has_more: bool = False
+    next_cursor: int = 0
+
+
+@dataclass
+class CreateConversationResult:
+    """Decoded `CreateConversationV2ResponseBody` (cmd=609, `classes13.dex` / `X.0gGO`)."""
+
+    conversation: ConversationInfo | None = None
+    check_code: int = 0
+    check_message: str = ""
+    extra_info: str = ""
+    status: int = 0
+    is_existed: bool = False
+
+
+@dataclass
+class ModifyPropertyResult:
+    """Decoded `ModifyMessagePropertyResponseBody` (cmd=705, `classes13.dex` / `X.1P9O`)."""
+
+    status: int = 0
+    version: int = 0
+
+
+@dataclass
+class RecallMessageResult:
+    """Decoded `RecallMessageResponseBody` (cmd=702, `classes13.dex` / `X.0qMI`)."""
+
+    recall_mode: int = 0
+
+
+@dataclass
+class IMInboxPage:
+    inbox_type: int = 0
+    has_more: bool = False
+    next_cursor: int = 0
+    status_code: int = 0
+    error_desc: str = ""
+    raw_messages: list[bytes] = field(default_factory=list)
+    messages: list[DirectMessage] = field(default_factory=list)
+
+
+@dataclass
+class IMResponse:
+    cmd: int = 0
+    sequence_id: int = 0
+    status_code: int = 0
+    error_desc: str = ""
+    inbox_type: int = 0
+    log_id: str = ""
+    body_raw: bytes = b""
+    body_fields: dict[int, list[Any]] = field(default_factory=dict)
+    inboxes: list[IMInboxPage] = field(default_factory=list)
+    send_result: SendMessageResult | None = None
+    conversation_messages: ConversationMessagesPage | None = None
+    conversation_list: ConversationListPage | None = None
+    conversation_info: ConversationInfo | None = None
+    create_conversation: CreateConversationResult | None = None
+    modify_property: ModifyPropertyResult | None = None
+    recall_result: RecallMessageResult | None = None
 
 
 def _decode_map_entry(buf: bytes) -> tuple[str, str] | None:
@@ -296,27 +774,175 @@ def decode_message_body(buf: bytes) -> DirectMessage:
     return msg
 
 
-@dataclass
-class IMInboxPage:
-    inbox_type: int = 0
-    has_more: bool = False
-    next_cursor: int = 0
-    status_code: int = 0
-    error_desc: str = ""
-    raw_messages: list[bytes] = field(default_factory=list)
-    messages: list[DirectMessage] = field(default_factory=list)
+def decode_conversation_core_info(buf: bytes) -> ConversationCoreInfo:
+    """Decode `ConversationCoreInfo` (`classes11.dex`)."""
+    core = ConversationCoreInfo()
+    for fnum, wtype, val in decode_fields(buf):
+        if fnum == 1 and wtype == WIRE_BYTES:
+            core.conversation_id = val.decode("utf-8", "replace")
+        elif fnum == 2 and wtype == WIRE_VARINT:
+            core.conversation_short_id = int(val)
+        elif fnum == 3 and wtype == WIRE_VARINT:
+            core.conversation_type = int(val)
+        elif fnum == 4 and wtype == WIRE_VARINT:
+            core.info_version = int(val)
+        elif fnum == 5 and wtype == WIRE_BYTES:
+            core.name = val.decode("utf-8", "replace")
+        elif fnum == 6 and wtype == WIRE_BYTES:
+            core.desc = val.decode("utf-8", "replace")
+        elif fnum == 7 and wtype == WIRE_BYTES:
+            core.icon = val.decode("utf-8", "replace")
+        elif fnum == 8 and wtype == WIRE_VARINT:
+            core.inbox_type = int(val)
+        elif fnum == 9 and wtype == WIRE_BYTES:
+            core.notice = val.decode("utf-8", "replace")
+        elif fnum == 11 and wtype == WIRE_BYTES:
+            entry = _decode_map_entry(val)
+            if entry:
+                core.ext[entry[0]] = entry[1]
+        elif fnum == 12 and wtype == WIRE_VARINT:
+            core.owner = int(val)
+        elif fnum == 13 and wtype == WIRE_BYTES:
+            core.sec_owner = val.decode("utf-8", "replace")
+        elif fnum == 17 and wtype == WIRE_VARINT:
+            core.creator_uid = int(val)
+    return core
 
 
-@dataclass
-class IMResponse:
-    cmd: int = 0
-    sequence_id: int = 0
-    status_code: int = 0
-    error_desc: str = ""
-    inbox_type: int = 0
-    log_id: str = ""
-    body_raw: bytes = b""
-    inboxes: list[IMInboxPage] = field(default_factory=list)
+def decode_conversation_info(buf: bytes) -> ConversationInfo:
+    """Decode `ConversationInfoV2` (`classes11.dex`)."""
+    info = ConversationInfo()
+    for fnum, wtype, val in decode_fields(buf):
+        if fnum == 1 and wtype == WIRE_BYTES:
+            info.conversation_id = val.decode("utf-8", "replace")
+        elif fnum == 2 and wtype == WIRE_VARINT:
+            info.conversation_short_id = int(val)
+        elif fnum == 3 and wtype == WIRE_VARINT:
+            info.conversation_type = int(val)
+        elif fnum == 4 and wtype == WIRE_BYTES:
+            info.ticket = val.decode("utf-8", "replace")
+        elif fnum == 7 and wtype == WIRE_VARINT:
+            info.participants_count = int(val)
+        elif fnum == 8 and wtype == WIRE_VARINT:
+            info.is_participant = bool(val)
+        elif fnum == 9 and wtype == WIRE_VARINT:
+            info.inbox_type = int(val)
+        elif fnum == 10 and wtype == WIRE_VARINT:
+            info.badge_count = int(val)
+        elif fnum == 11 and wtype == WIRE_VARINT:
+            info.badge_count_v2 = int(val)
+        elif fnum == 12 and wtype == WIRE_VARINT:
+            info.badge_version = int(val)
+        elif fnum == 13 and wtype == WIRE_VARINT:
+            info.rank_version = int(val)
+        elif fnum == 50 and wtype == WIRE_BYTES:
+            with contextlib.suppress(Exception):
+                info.core_info = decode_conversation_core_info(val)
+    return info
+
+
+def decode_send_message_response(buf: bytes) -> SendMessageResult:
+    """Decode `SendMessageResponseBody` (cmd=100, `X.1P9I`)."""
+    res = SendMessageResult()
+    for fnum, wtype, val in decode_fields(buf):
+        if fnum == 1 and wtype == WIRE_VARINT:
+            res.server_message_id = int(val)
+        elif fnum == 2 and wtype == WIRE_BYTES:
+            res.extra_info = val.decode("utf-8", "replace")
+        elif fnum == 3 and wtype == WIRE_VARINT:
+            res.status = int(val)
+        elif fnum == 4 and wtype == WIRE_BYTES:
+            res.client_message_id = val.decode("utf-8", "replace")
+        elif fnum == 5 and wtype == WIRE_VARINT:
+            res.check_code = int(val)
+        elif fnum == 6 and wtype == WIRE_BYTES:
+            res.check_message = val.decode("utf-8", "replace")
+        elif fnum == 7 and wtype == WIRE_BYTES:
+            res.filtered_content = val.decode("utf-8", "replace")
+        elif fnum == 8 and wtype == WIRE_VARINT:
+            res.is_async_send = bool(val)
+        elif fnum == 9 and wtype == WIRE_BYTES:
+            res.new_ticket = val.decode("utf-8", "replace")
+        elif fnum == 10 and wtype == WIRE_BYTES:
+            with contextlib.suppress(Exception):
+                res.conversation = decode_conversation_info(val)
+        elif fnum == 12 and wtype == WIRE_VARINT:
+            res.inbox_page_category = int(val)
+        elif fnum == 13 and wtype == WIRE_VARINT:
+            res.filter_reason = int(val)
+    return res
+
+
+def decode_messages_in_conversation_response(buf: bytes) -> ConversationMessagesPage:
+    """Decode `MessagesInConversationResponseBody` (cmd=301, `X.1P9d`)."""
+    page = ConversationMessagesPage()
+    for fnum, wtype, val in decode_fields(buf):
+        if fnum == 1 and wtype == WIRE_BYTES:
+            with contextlib.suppress(Exception):
+                page.messages.append(decode_message_body(val))
+        elif fnum == 2 and wtype == WIRE_VARINT:
+            page.next_cursor = int(val)
+        elif fnum == 3 and wtype == WIRE_VARINT:
+            page.has_more = bool(val)
+        elif fnum == 4 and wtype == WIRE_BYTES:
+            page.messages_pb.append(val)
+            with contextlib.suppress(Exception):
+                page.messages.append(decode_message_body(val))
+    return page
+
+
+def decode_conversation_list_response(buf: bytes) -> ConversationListPage:
+    """Decode `GetUserConversationListResponseBody` (cmd=2006, `X.1P9Q`)."""
+    page = ConversationListPage()
+    for fnum, wtype, val in decode_fields(buf):
+        if fnum == 1 and wtype == WIRE_BYTES:
+            with contextlib.suppress(Exception):
+                page.conversations.append(decode_conversation_info(val))
+        elif fnum == 2 and wtype == WIRE_VARINT:
+            page.has_more = bool(val)
+        elif fnum == 3 and wtype == WIRE_VARINT:
+            page.next_cursor = int(val)
+    return page
+
+
+def decode_create_conversation_response(buf: bytes) -> CreateConversationResult:
+    """Decode `CreateConversationV2ResponseBody` (cmd=609, `X.0gGO`)."""
+    res = CreateConversationResult()
+    for fnum, wtype, val in decode_fields(buf):
+        if fnum == 1 and wtype == WIRE_BYTES:
+            with contextlib.suppress(Exception):
+                res.conversation = decode_conversation_info(val)
+        elif fnum == 2 and wtype == WIRE_VARINT:
+            res.check_code = int(val)
+        elif fnum == 3 and wtype == WIRE_BYTES:
+            res.check_message = val.decode("utf-8", "replace")
+        elif fnum == 4 and wtype == WIRE_BYTES:
+            res.extra_info = val.decode("utf-8", "replace")
+        elif fnum == 5 and wtype == WIRE_VARINT:
+            res.status = int(val)
+        elif fnum == 6 and wtype == WIRE_VARINT:
+            res.is_existed = bool(val)
+    return res
+
+
+def decode_modify_property_response(buf: bytes) -> ModifyPropertyResult:
+    """Decode `ModifyMessagePropertyResponseBody` (cmd=705, `X.1P9O`)."""
+    res = ModifyPropertyResult()
+    for fnum, wtype, val in decode_fields(buf):
+        if fnum == 1 and wtype == WIRE_VARINT:
+            res.status = int(val)
+        elif fnum == 2 and wtype == WIRE_VARINT:
+            res.version = int(val)
+    return res
+
+
+def decode_recall_message_response(buf: bytes) -> RecallMessageResult:
+    """Decode `RecallMessageResponseBody` (cmd=702, `X.0qMI`)."""
+    res = RecallMessageResult()
+    for fnum, wtype, val in decode_fields(buf):
+        if fnum == 1 and wtype == WIRE_VARINT:
+            res.recall_mode = int(val)
+    return res
 
 
 def _decode_inbox_response(buf: bytes) -> IMInboxPage:
@@ -340,7 +966,7 @@ def _decode_inbox_response(buf: bytes) -> IMInboxPage:
 
 
 def decode_response_envelope(buf: bytes) -> IMResponse:
-    """Decode `com.bytedance.im.core.proto.Response` and any `MessagesPerUserComboResponseBody`."""
+    """Decode `com.bytedance.im.core.proto.Response` and all verified `ResponseBody` payloads."""
     resp = IMResponse()
     for fnum, wtype, val in decode_fields(buf):
         if fnum == 1 and wtype == WIRE_VARINT:
@@ -360,8 +986,27 @@ def decode_response_envelope(buf: bytes) -> IMResponse:
 
     if resp.body_raw:
         for bfnum, bwtype, bval in decode_fields(resp.body_raw):
-            if bfnum == CMD_GET_MESSAGES_BY_USER_COMBO and bwtype == WIRE_BYTES:
+            resp.body_fields.setdefault(bfnum, []).append(bval)
+            if bwtype != WIRE_BYTES:
+                continue
+            if bfnum == CMD_SEND_MESSAGE:
+                resp.send_result = decode_send_message_response(bval)
+            elif bfnum == CMD_GET_MESSAGES_BY_USER_COMBO:
                 for cfnum, cwtype, cval in decode_fields(bval):
                     if cfnum == 1 and cwtype == WIRE_BYTES:
                         resp.inboxes.append(_decode_inbox_response(cval))
+            elif bfnum == CMD_MESSAGES_IN_CONVERSATION:
+                resp.conversation_messages = decode_messages_in_conversation_response(bval)
+            elif bfnum == CMD_GET_CONVERSATION_INFO_V2:
+                for cfnum, cwtype, cval in decode_fields(bval):
+                    if cfnum == 1 and cwtype == WIRE_BYTES:
+                        resp.conversation_info = decode_conversation_info(cval)
+            elif bfnum == CMD_CREATE_CONVERSATION_V2:
+                resp.create_conversation = decode_create_conversation_response(bval)
+            elif bfnum == CMD_RECALL_MESSAGE:
+                resp.recall_result = decode_recall_message_response(bval)
+            elif bfnum == CMD_MODIFY_MESSAGE_PROPERTY:
+                resp.modify_property = decode_modify_property_response(bval)
+            elif bfnum == CMD_GET_USER_CONVERSATION_LIST:
+                resp.conversation_list = decode_conversation_list_response(bval)
     return resp

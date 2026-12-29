@@ -4,56 +4,150 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from . import config, exceptions
+from .async_http import AsyncHttpClient
 from .auth.cdp import harvest_cdp_settings
 from .auth.http_login import IDVChallenge, QRLoginSession
 from .auth.ticketguard import TicketGuard
+from .cache import TTLCache
+from .endpoints import RequestSpec
 from .http import HttpClient
+from .im_proto import (
+    ConversationCoreInfo,
+    ConversationInfo,
+    ConversationListPage,
+    ConversationMessagesPage,
+    CreateConversationResult,
+    DirectMessage,
+    IMResponse,
+    ModifyPropertyResult,
+    RecallMessageResult,
+    SendMessageResult,
+)
 from .mixins.auth import AuthMixin
 from .mixins.comment import CommentMixin
 from .mixins.direct import DirectMixin
 from .mixins.feed import FeedMixin
 from .mixins.hashtag import HashtagMixin
-from .mixins.interact import InteractMixin
+from .mixins.interact import InteractMixin, check_action_response
+from .mixins.live import LiveMixin
 from .mixins.music import MusicMixin
 from .mixins.search import SearchMixin
-from .mixins.upload import UploadMixin
+from .mixins.upload import UploadMixin, extract_caption_tags
 from .mixins.user import UserMixin
 from .plugins import (
+    DebugRecorderPlugin,
     FileSessionStore,
     MemorySessionStore,
     Plugin,
     ProxyPool,
+    RateLimiterPlugin,
     RequestContext,
+    RequestRecord,
     SessionStore,
     SignerProtocol,
 )
+from .services import AsyncServiceRegistry, ServiceRegistry
 from .settings import ClientSettings, DeviceProfile
-from .signer import Signer
+from .signer import HttpSigner, Signer
+from .types import (
+    ActionResult,
+    ExploreCategory,
+    HashtagDetail,
+    LiveGift,
+    LiveRoom,
+    Page,
+    Playlist,
+    SearchSuggestion,
+)
 from .utils import random_device_id
+from .webcast_proto import (
+    LiveEvent,
+    WebcastChatEvent,
+    WebcastCommonData,
+    WebcastFetchResult,
+    WebcastGiftEvent,
+    WebcastLikeEvent,
+    WebcastMemberEvent,
+    WebcastPushFrame,
+    WebcastRoomUserSeqEvent,
+    WebcastUser,
+    decode_push_frame,
+    decode_push_frame_payload,
+    decode_webcast_fetch_result,
+    encode_ack_frame,
+    encode_heartbeat_frame,
+    encode_push_frame,
+)
 
 __version__ = "0.1.0"
 
 __all__ = [
+    "ActionResult",
     "AsyncClient",
+    "AsyncHttpClient",
+    "AsyncServiceRegistry",
     "Client",
     "ClientSettings",
+    "ConversationCoreInfo",
+    "ConversationInfo",
+    "ConversationListPage",
+    "ConversationMessagesPage",
+    "CreateConversationResult",
+    "DebugRecorderPlugin",
     "DeviceProfile",
+    "DirectMessage",
+    "ExploreCategory",
     "FileSessionStore",
+    "HashtagDetail",
+    "HttpSigner",
     "IDVChallenge",
+    "IMResponse",
+    "LiveEvent",
+    "LiveGift",
+    "LiveRoom",
     "MemorySessionStore",
+    "ModifyPropertyResult",
+    "Page",
+    "Playlist",
     "Plugin",
     "ProxyPool",
     "QRLoginSession",
+    "RateLimiterPlugin",
+    "RecallMessageResult",
     "RequestContext",
+    "RequestRecord",
+    "RequestSpec",
+    "SearchSuggestion",
+    "SendMessageResult",
+    "ServiceRegistry",
     "SessionStore",
     "SignerProtocol",
+    "TTLCache",
     "TicketGuard",
-    "exceptions",
+    "WebcastChatEvent",
+    "WebcastCommonData",
+    "WebcastFetchResult",
+    "WebcastGiftEvent",
+    "WebcastLikeEvent",
+    "WebcastMemberEvent",
+    "WebcastPushFrame",
+    "WebcastRoomUserSeqEvent",
+    "WebcastUser",
+    "check_action_response",
     "config",
+    "decode_push_frame",
+    "decode_push_frame_payload",
+    "decode_webcast_fetch_result",
+    "encode_ack_frame",
+    "encode_heartbeat_frame",
+    "encode_push_frame",
+    "exceptions",
+    "extract_caption_tags",
 ]
 
 
@@ -84,6 +178,7 @@ class Client(
     SearchMixin,
     HashtagMixin,
     MusicMixin,
+    LiveMixin,
     UploadMixin,
 ):
     """TikTok web client (instagrapi-style).
@@ -112,6 +207,8 @@ class Client(
         delay_range: tuple[float, float] | None = None,
         max_retries: int = 0,
         backoff_base: float = 1.0,
+        im_host: str | None = None,
+        handle_exception: Callable[[RequestContext, Exception], bool] | None = None,
         ua: str | None = None,
         node_path: str = "node",
         signer: SignerProtocol | None = None,
@@ -139,6 +236,7 @@ class Client(
         self.device_id = device_id or base.device_id or random_device_id()
         self.verify_fp = verify_fp or base.verify_fp or self.cookies.get("s_v_web_id", "")
         self.odin_id = odin_id or base.odin_id or ""
+        self.im_host = im_host or base.im_host
         self.proxy_pool = proxy_pool
         self.proxy = proxy_pool.current if proxy_pool else (proxy if proxy is not None else base.proxy)
         self.delay_range = delay_range if delay_range is not None else base.delay_range
@@ -173,8 +271,18 @@ class Client(
             on_refresh=self._warmup,
             max_retries=max_retries,
             backoff_base=backoff_base,
+            handle_exception=handle_exception,
+            device_id=self.device_id,
+            verify_fp=self.verify_fp,
+            odin_id=self.odin_id or None,
         )
         self.cookies = self.http.cookies
+        self.services = ServiceRegistry.from_http(
+            self.http,
+            get_im_host=lambda: self.im_host,
+            get_device_id=lambda: self.device_id,
+        )
+        self._sec_uid_cache = self.services.users.sec_uid_cache
         self._bind_request_defaults()
 
         for plugin in plugins or []:
@@ -236,10 +344,13 @@ class Client(
         Clears stale persisted msToken if /foryou did not rotate it."""
         old_ms = self.http.ms_token
         try:
-            r = self.http.session.get(
+            r = self.http.raw_request(
+                "GET",
                 f"{config.API_BASE}/foryou",
                 headers={"User-Agent": self.ua, "Accept": "text/html,application/xhtml+xml"},
                 timeout=config.DEFAULT_TIMEOUT,
+                ingest_cookies=False,
+                retry_transient=False,
             )
             rotated = self.http._ingest_set_cookie(r)
             if old_ms and not rotated:

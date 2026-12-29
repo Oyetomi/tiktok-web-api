@@ -1,109 +1,82 @@
 """Search endpoints (raw and typed)."""
 from __future__ import annotations
 
-import json
 from collections.abc import Iterator
-from typing import TYPE_CHECKING
+from typing import Any
 
-from ..extractors import extract_user, extract_videos
-from ..types import User, Video
-
-if TYPE_CHECKING:
-    from .. import Client
-
-
-# TikTok feature-flag blob — sent as URL-encoded JSON. Static across sessions.
-_WEB_SEARCH_CODE = json.dumps({
-    "tiktok": {
-        "client_params_x": {
-            "search_engine": {
-                "ies_mt_user_live_video_card_use_libra": 1,
-                "mt_search_general_user_live_card": 1,
-            }
-        },
-        "search_server": {},
-    }
-}, separators=(",", ":"))
+from ..endpoints import discovery as ep_discovery
+from ..pagination import paginate
+from ..types import SearchSuggestion, User, Video
+from ._base import _ClientMixinBase, exec_spec
 
 
-class SearchMixin:
-    self: Client
+def _id_key(item: Any) -> Any:
+    return getattr(item, "id", item)
 
-    def search(self, keyword: str, *, cursor: int = 0, count: int = 12) -> dict:
+
+class SearchMixin(_ClientMixinBase):
+    def search(self, keyword: str, *, cursor: int = 0, count: int = 12) -> dict[str, Any]:
         """General search raw JSON (videos + users + sounds + hashtags)."""
-        return self.http.request(
-            "/api/search/general/full/",
-            params={
-                "keyword": keyword,
-                "cursor": cursor,
-                "offset": cursor,
-                "count": count,
-                "device_type": "web_h265",
-                "is_non_personalized_search": 0,
-                "web_search_code": _WEB_SEARCH_CODE,
-            },
-            from_page="search",
+        return exec_spec(
+            self.http, ep_discovery.build_search_general(keyword, cursor=cursor, count=count)
         )
 
     def search_videos(
         self, keyword: str, *, cursor: int = 0, count: int = 12
     ) -> tuple[list[Video], int, bool]:
         """Search videos and return typed `(videos, next_cursor, has_more)`."""
-        data = self.search(keyword, cursor=cursor, count=count)
-        raw_items = [
-            entry["item"]
-            for entry in (data.get("data") or [])
-            if isinstance(entry, dict) and isinstance(entry.get("item"), dict)
-        ]
-        return (
-            extract_videos(raw_items),
-            int(data.get("cursor", 0)),
-            bool(data.get("has_more", 0)),
+        return ep_discovery.parse_search_videos_page(
+            self.search(keyword, cursor=cursor, count=count)
         )
 
     def iter_search_videos(
-        self, keyword: str, *, amount: int = 0, page_size: int = 12
+        self,
+        keyword: str,
+        *,
+        amount: int = 0,
+        page_size: int = 12,
+        max_pages: int | None = None,
     ) -> Iterator[Video]:
         """Auto-paginating iterator over search results (`amount=0` iterates until exhausted)."""
-        cursor = 0
-        yielded = 0
-        while True:
-            videos, cursor, has_more = self.search_videos(
-                keyword, cursor=cursor, count=page_size
-            )
-            if not videos:
-                break
-            for v in videos:
-                yield v
-                yielded += 1
-                if amount and yielded >= amount:
-                    return
-            if not has_more:
-                break
+        return paginate(
+            lambda cur: self.search_videos(keyword, cursor=cur, count=page_size),
+            amount=amount,
+            max_pages=max_pages,
+            key=_id_key,
+        )
 
-    def search_users(self, keyword: str, *, cursor: int = 0, count: int = 12) -> dict:
+    def search_users(self, keyword: str, *, cursor: int = 0, count: int = 12) -> dict[str, Any]:
         """User search raw JSON."""
-        return self.http.request(
-            "/api/search/user/full/",
-            params={
-                "keyword": keyword,
-                "cursor": cursor,
-                "offset": cursor,
-                "count": count,
-                "device_type": "web_h265",
-                "is_non_personalized_search": 0,
-                "web_search_code": _WEB_SEARCH_CODE,
-            },
-            from_page="search",
+        return exec_spec(
+            self.http, ep_discovery.build_search_users(keyword, cursor=cursor, count=count)
         )
 
     def search_users_typed(
         self, keyword: str, *, cursor: int = 0, count: int = 12
     ) -> tuple[list[User], int, bool]:
         """Search users and return typed `(users, next_cursor, has_more)`."""
-        data = self.search_users(keyword, cursor=cursor, count=count)
-        users: list[User] = []
-        for entry in data.get("user_list") or []:
-            if isinstance(entry, dict) and isinstance(entry.get("user_info"), dict):
-                users.append(extract_user(entry["user_info"]))
-        return users, int(data.get("cursor", 0)), bool(data.get("has_more", 0))
+        return ep_discovery.parse_search_users_page(
+            self.search_users(keyword, cursor=cursor, count=count)
+        )
+
+    def iter_search_users(
+        self,
+        keyword: str,
+        *,
+        amount: int = 0,
+        page_size: int = 12,
+        max_pages: int | None = None,
+    ) -> Iterator[User]:
+        """Auto-paginating iterator over user search results."""
+        return paginate(
+            lambda cur: self.search_users_typed(keyword, cursor=cur, count=page_size),
+            amount=amount,
+            max_pages=max_pages,
+            key=_id_key,
+        )
+
+    def search_suggest(self, keyword: str) -> list[SearchSuggestion]:
+        """Fetch search autocomplete suggestions via `/api/search/general/preview/`."""
+        return ep_discovery.parse_search_suggest(
+            exec_spec(self.http, ep_discovery.build_search_suggest(keyword))
+        )

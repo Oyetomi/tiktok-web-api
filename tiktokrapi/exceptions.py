@@ -1,4 +1,7 @@
 """TikTok API error hierarchy."""
+from __future__ import annotations
+
+from typing import Any
 
 
 class TikTokError(Exception):
@@ -15,6 +18,27 @@ class SignatureError(TikTokError):
 
 class RateLimited(TikTokError):
     """TikTok rate-limited this account / IP."""
+
+
+class ActionBlocked(TikTokError):
+    """TikTok accepted the HTTP call (200) but rejected the write action with non-zero status_code."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int = 0,
+        status_msg: str = "",
+        raw: dict[str, Any] | None = None,
+    ):
+        super().__init__(message)
+        self.status_code = status_code
+        self.status_msg = status_msg
+        self.raw = dict(raw) if raw else {}
+
+
+class NetworkError(TikTokError):
+    """Transient transport, TLS, or proxy error after retries were exhausted."""
 
 
 class NotFound(TikTokError):

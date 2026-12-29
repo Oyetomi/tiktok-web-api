@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from ..auth.browser_login import browser_login
 from ..auth.http_login import (
@@ -16,18 +16,18 @@ from ..auth.http_login import (
     start_qr_login,
 )
 from ..auth.ticketguard import TicketGuard
+from ..endpoints import users as ep_users
 from ..exceptions import LoginRateLimited
 from ..settings import ClientSettings
 from ..utils import dump_session, load_session
+from ._base import _ClientMixinBase, exec_spec
 
 if TYPE_CHECKING:
     from .. import Client
     from ..auth.imap_otp import IMAPOTPPoller
 
 
-class AuthMixin:
-    self: Client
-
+class AuthMixin(_ClientMixinBase):
     def login(
         self,
         username: str,
@@ -37,6 +37,7 @@ class AuthMixin:
         passport_ticket: str | None = None,
         challenge_handler: Callable[[IDVChallenge], str | None] | None = None,
         verification_code_handler: Callable[[Any], str | None] | None = None,
+        totp_code_handler: Callable[[IDVChallenge], str | None] | None = None,
         otp_poller: IMAPOTPPoller | None = None,
         headless: bool = False,
         browser_path: str | None = None,
@@ -53,12 +54,13 @@ class AuthMixin:
         if method in ("auto", "http"):
             try:
                 return http_login(
-                    self,
+                    cast("Client", self),
                     username,
                     password,
                     passport_ticket=passport_ticket,
                     challenge_handler=challenge_handler,
                     verification_code_handler=verification_code_handler,
+                    totp_code_handler=totp_code_handler,
                     otp_poller=otp_poller,
                 )
             except LoginRateLimited:
@@ -102,7 +104,7 @@ class AuthMixin:
 
     def start_qr_login(self) -> QRLoginSession:
         """Start pure-HTTP QR login (returns `QRLoginSession` with PNG bytes and scan URL)."""
-        return start_qr_login(self)
+        return start_qr_login(cast("Client", self))
 
     def login_qr(
         self,
@@ -117,12 +119,13 @@ class AuthMixin:
         Scan the generated QR code with the TikTok mobile app; once confirmed, cookies
         (`sessionid`, `sid_tt`, `msToken`) are loaded into this Client and persisted.
         """
-        qr = start_qr_login(self)
+        client = cast("Client", self)
+        qr = start_qr_login(client)
         if save_qr_path:
             qr.save_png(save_qr_path)
         if on_qr:
             on_qr(qr)
-        return poll_qr_login(self, qr, timeout=timeout, on_status=on_status)
+        return poll_qr_login(client, qr, timeout=timeout, on_status=on_status)
 
     def login_email_code(
         self,
@@ -134,22 +137,33 @@ class AuthMixin:
         """Passwordless email-code login (`POST /passport/web/email/send_code/` + `code_login/`)."""
         import time
 
+        client = cast("Client", self)
         sent_ts = time.time()
-        domain, _ = send_email_login_code(self, email)
+        domain, _ = send_email_login_code(client, email)
         if code_handler is not None:
             code = code_handler(email)
         elif otp_poller is not None:
             code = otp_poller.wait_for_code(timeout=120, since_ts=sent_ts)
         else:
             raise ValueError("Provide either code_handler or otp_poller for login_email_code")
-        return login_with_email_code(self, email, code, domain=domain)
+        return login_with_email_code(client, email, code, domain=domain)
 
     def account_info(self) -> dict[str, Any]:
         """Fetch logged-in account details via `/passport/web/account/info/`."""
-        return self.http.request("/passport/web/account/info/", from_page="fyp")
+        return exec_spec(self.http, ep_users.build_account_info())
+
+    def is_session_valid(self) -> bool:
+        """Verify live session validity against TikTok without raising on expired cookies."""
+        if not self.http.is_logged_in:
+            return False
+        try:
+            info = self.account_info()
+            return info.get("message") == "success" and bool((info.get("data") or {}).get("user_id") or (info.get("data") or {}).get("sec_user_id"))
+        except Exception:
+            return False
 
     def get_settings(self) -> dict[str, Any]:
-        """Return full serializable settings dict (cookies, device, IDs, proxy, delay, TicketGuard)."""
+        """Return full serializable settings dict (cookies, device, IDs, proxy, delay, IM host, TicketGuard)."""
         tg = getattr(self, "ticket_guard", None)
         return ClientSettings(
             cookies=dict(self.http.cookies if hasattr(self, "http") and self.http else self.cookies),
@@ -159,6 +173,7 @@ class AuthMixin:
             odin_id=self.odin_id,
             proxy=self.proxy,
             delay_range=self.delay_range,
+            im_host=getattr(self, "im_host", "im-api-sg.tiktok.com"),
             ticket_guard_private_key_pem=tg.private_key_pem if tg else None,
             ticket_guard_ticket=tg.ticket if tg else "",
             ticket_guard_ts_sign=tg.ts_sign if tg else "",
@@ -176,6 +191,7 @@ class AuthMixin:
         self.verify_fp = parsed.verify_fp or self.cookies.get("s_v_web_id", "")
         self.odin_id = parsed.odin_id
         self.delay_range = parsed.delay_range
+        self.im_host = parsed.im_host
         self.ticket_guard = TicketGuard(
             private_key_pem=parsed.ticket_guard_private_key_pem,
             ticket=parsed.ticket_guard_ticket,
@@ -186,6 +202,9 @@ class AuthMixin:
             self.http.cookies = self.cookies
             self.http._sync_session_cookies(self.cookies)
             self.http.delay_range = self.delay_range
+            self.http.device_id = self.device_id
+            self.http.verify_fp = self.verify_fp
+            self.http.odin_id = self.odin_id or None
             self.http.set_proxy(parsed.proxy)
         self.proxy = parsed.proxy
         return parsed

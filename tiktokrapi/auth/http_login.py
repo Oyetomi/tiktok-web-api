@@ -316,7 +316,7 @@ def _passport_post(
         raise exceptions.InvalidResponse(
             f"passport {path} returned non-JSON (status {resp.status_code}): {resp.text[:200]}"
         )
-    return resp.json(), dict(resp.headers), resp.status_code
+    return resp.json(), {k: str(v) for k, v in resp.headers.items() if v is not None}, resp.status_code
 
 
 def send_email_2fa_code(
@@ -414,6 +414,17 @@ def verify_totp_2fa_code(
     return str(data.get("ticket") or verify_ticket)
 
 
+def _persist_client_state(client: Client) -> None:
+    """Persist fresh login state through SessionStore / settings_path / session_path."""
+    persist = getattr(client, "_persist_state", None)
+    if callable(persist):
+        persist()
+    else:
+        settings_path = getattr(client, "settings_path", None)
+        if settings_path is not None:
+            client.dump_settings(settings_path)
+
+
 def http_login(
     client: Client,
     username: str,
@@ -422,6 +433,7 @@ def http_login(
     passport_ticket: str | None = None,
     challenge_handler: Callable[[IDVChallenge], str | None] | None = None,
     verification_code_handler: Callable[[IDVChallenge], str | None] | None = None,
+    totp_code_handler: Callable[[IDVChallenge], str | None] | None = None,
     otp_poller: IMAPOTPPoller | None = None,
 ) -> dict[str, Any]:
     """Perform pure-HTTP login against TikTok's regional passport endpoint.
@@ -483,7 +495,7 @@ def http_login(
             raise exceptions.InvalidResponse(
                 f"passport login returned non-JSON (status {resp.status_code}): {resp.text[:200]}"
             )
-        return resp.json(), dict(resp.headers), resp.status_code
+        return resp.json(), {k: str(v) for k, v in resp.headers.items() if v is not None}, resp.status_code
 
     payload, resp_headers, _ = _post_login(domain, passport_ticket)
     data = payload.get("data") or {}
@@ -501,20 +513,30 @@ def http_login(
         data = payload.get("data") or {}
 
     if payload.get("message") == "success" and not data.get("error_code"):
-        if client.settings_path:
-            client.dump_settings(client.settings_path)
+        _persist_client_state(client)
         return data
 
     err_code = str(data.get("error_code") or resp_headers.get("bd-tt-error-code") or "")
     desc = str(data.get("description") or data.get("message") or payload.get("message") or "")
     err = _classify_passport_error(err_code, desc, resp_headers, domain=domain)
 
-    # Automated or callback-driven IDV 2FA completion
+    # Automated or callback-driven IDV 2FA completion (TOTP or email)
     challenge: IDVChallenge | None = getattr(err, "challenge", None)
     if challenge is not None and not passport_ticket:
         verified_ticket: str | None = None
+        channel_kinds = {ch.kind for ch in challenge.channels}
         if challenge_handler is not None:
             verified_ticket = challenge_handler(challenge)
+        elif "totp" in channel_kinds and (
+            totp_code_handler is not None
+            or (verification_code_handler is not None and "email" not in channel_kinds)
+        ):
+            handler = totp_code_handler or verification_code_handler
+            code = handler(challenge) if handler is not None else None
+            if code:
+                verified_ticket = verify_totp_2fa_code(
+                    client, challenge.passport_ticket, code, domain=domain
+                )
         elif verification_code_handler is not None or otp_poller is not None:
             sent_ts = time.time()
             send_email_2fa_code(client, challenge.passport_ticket, domain=domain)
@@ -535,8 +557,7 @@ def http_login(
             payload2, resp_headers2, _ = _post_login(domain, verified_ticket)
             data2 = payload2.get("data") or {}
             if payload2.get("message") == "success" and not data2.get("error_code"):
-                if client.settings_path:
-                    client.dump_settings(client.settings_path)
+                _persist_client_state(client)
                 return data2
             err_code2 = str(data2.get("error_code") or resp_headers2.get("bd-tt-error-code") or "")
             desc2 = str(data2.get("description") or data2.get("message") or payload2.get("message") or "")
@@ -644,8 +665,7 @@ def poll_qr_login(
                     )
                     client.http._ingest_set_cookie(r_redir)
                     client.cookies = dict(client.http.cookies)
-                if client.settings_path:
-                    client.dump_settings(client.settings_path)
+                _persist_client_state(client)
                 return data
             elif status in ("expired", "refuse"):
                 raise exceptions.LoginError(
@@ -710,8 +730,7 @@ def login_with_email_code(
     )
     data = payload.get("data") or {}
     if payload.get("message") == "success" and not data.get("error_code"):
-        if client.settings_path:
-            client.dump_settings(client.settings_path)
+        _persist_client_state(client)
         return data
     raise _classify_passport_error(
         str(data.get("error_code") or resp_headers.get("bd-tt-error-code") or ""),
