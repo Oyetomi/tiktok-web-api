@@ -276,20 +276,25 @@ if messages:
 
 ```bash
 tiktokrapi login-qr                         # scan a QR code, save settings.json
-tiktokrapi me                               # your profile as JSON
+tiktokrapi me                               # your logged-in profile (--json for raw JSON)
 tiktokrapi user khaby.lame --posts 5        # profile and latest posts
+tiktokrapi video <id-or-url>                # detailed post metadata, sound, tags, subtitles
+tiktokrapi comments <id-or-url> --replies   # list comments (and optional top replies)
 tiktokrapi search "street food" --count 10  # search videos
 tiktokrapi search khaby --users             # search accounts
+tiktokrapi hashtag "#fyp" --count 10        # browse videos under a hashtag
+tiktokrapi fyp --count 10                   # browse the For You feed
+tiktokrapi inbox --limit 20                 # list recent direct messages (requires login)
 tiktokrapi download <id-or-url> --out .     # save an MP4
 tiktokrapi photo <id-or-url> --audio        # save carousel slides and sound
 tiktokrapi transcript <id-or-url>           # print a transcript (--vtt for timestamps)
 tiktokrapi music <music-id> --out .         # save an MP3
 ```
 
-`user` and `search` accept `--json`. The global options go before the command:
+`me`, `user`, `video`, `comments`, `search`, `hashtag`, `fyp`, and `inbox` accept `--json`. Colors disable automatically when output is piped or `NO_COLOR` is set. Global options go before the command:
 
 ```bash
-tiktokrapi --settings account1.json --proxy http://user:pass@host:port me
+tiktokrapi --settings account1.json --proxy http://user:pass@host:port --no-color me
 ```
 
 ## API Reference

@@ -104,9 +104,10 @@ class FeedMixin:
         folder: str | Path = ".",
         *,
         filename: str | None = None,
+        video: Video | None = None,
     ) -> Path:
         """Download a TikTok video MP4 to `folder` and return the saved file path."""
-        video = self.video_info(video_id_or_url)
+        video = video or self.video_info(video_id_or_url)
         candidates: list[str] = []
         if video.video:
             for u in video.video.play_urls:
@@ -160,12 +161,13 @@ class FeedMixin:
         folder: str | Path = ".",
         *,
         include_audio: bool = False,
+        video: Video | None = None,
     ) -> list[Path]:
         """Download all slides of a TikTok photo-carousel post (and optionally its audio MP3).
 
         Returns the list of saved file paths in slide order.
         """
-        video = self.video_info(video_id_or_url)
+        video = video or self.video_info(video_id_or_url)
         if not video.images:
             raise exceptions.InvalidResponse(f"post {video.id} is not a photo carousel (0 images)")
         out_dir = Path(folder) / video.id
@@ -190,8 +192,15 @@ class FeedMixin:
             p = out_dir / f"{idx:02d}{ext}"
             p.write_bytes(r.content)
             saved.append(p)
-        if include_audio and video.music and video.music.id:
-            saved.append(self.music_download(video.music.id, folder=out_dir, filename="audio.mp3"))
+        if include_audio and video.music and (video.music.play_url or (video.music.id and video.music.id != "0")):
+            saved.append(
+                self.music_download(
+                    video.music.id,
+                    folder=out_dir,
+                    filename="audio.mp3",
+                    music=video.music if video.music.play_url else None,
+                )
+            )
         return saved
 
     def video_subtitles(
@@ -199,9 +208,10 @@ class FeedMixin:
         video_id_or_url: str,
         *,
         language: str | None = None,
+        video: Video | None = None,
     ) -> tuple[str, str]:
         """Fetch raw WebVTT subtitles for a video. Returns `(language_code, webvtt_text)`."""
-        video = self.video_info(video_id_or_url)
+        video = video or self.video_info(video_id_or_url)
         subs = video.video.subtitles if video.video else []
         if not subs:
             raise exceptions.NotFound(f"video {video.id} has no subtitles")

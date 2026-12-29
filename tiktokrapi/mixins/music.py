@@ -38,9 +38,10 @@ class MusicMixin:
         folder: str | Path = ".",
         *,
         filename: str | None = None,
+        music: Music | None = None,
     ) -> Path:
         """Download a TikTok sound/audio MP3 to `folder` and return the saved file path."""
-        music = self.music_info(music_id)
+        music = music or self.music_info(music_id)
         if not music.play_url:
             raise exceptions.InvalidResponse(f"music {music_id} has no play_url")
         r = self.http.session.get(
