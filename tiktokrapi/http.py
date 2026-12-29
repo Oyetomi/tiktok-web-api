@@ -16,13 +16,13 @@ from curl_cffi import CurlError
 from curl_cffi import requests as curl_requests
 
 from . import config, exceptions
+from ._retry import TRANSIENT_HTTP_STATUSES, is_repeatable, retry_error, retry_status
 from .endpoints import RequestSpec
 from .plugins import ProxyPool, RequestContext, SignerProtocol
 from .settings import DeviceProfile
 from .utils import merge_url
 
 HttpMethod = Literal["GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD", "TRACE", "PATCH", "QUERY"]
-TRANSIENT_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
 MAX_HANDLER_RETRIES = 2
 
 
@@ -288,13 +288,18 @@ class HttpClient:
         allow_redirects: bool = True,
         ingest_cookies: bool = True,
         retry_transient: bool = True,
+        repeatable: bool | None = None,
         stream: bool = False,
     ):
         """Unified transport helper for non-signed calls (IM protobuf, downloads, redirects, uploads).
 
         Applies thread safety, proxy pool selection, transient 5xx/CurlError retries, and cookie sync.
+        A POST is only re-sent when it cannot have been processed; pass `repeatable=True` for one
+        that is safe to send twice.
         """
         attempts = (self.max_retries + 1) if retry_transient else 1
+        if repeatable is None:
+            repeatable = is_repeatable(method)
         last_exc: Exception | None = None
         for attempt in range(attempts):
             if self.proxy_pool is not None and attempt == 0:
@@ -314,7 +319,7 @@ class HttpClient:
                     self._ingest_set_cookie(resp)
                 if (
                     retry_transient
-                    and resp.status_code in TRANSIENT_HTTP_STATUSES
+                    and retry_status(resp.status_code, repeatable=repeatable)
                     and attempt < attempts - 1
                 ):
                     if stream:
@@ -327,7 +332,7 @@ class HttpClient:
                 return resp
             except (CurlError, OSError) as exc:
                 last_exc = exc
-                if attempt < attempts - 1:
+                if attempt < attempts - 1 and retry_error(exc, repeatable=repeatable):
                     if self.proxy_pool is not None:
                         self.set_proxy(self.proxy_pool.next())
                     self._backoff_sleep(attempt)
@@ -505,6 +510,7 @@ class HttpClient:
                 return _retry(retried=False, rate_retry=0, handler_retry=_handler_retry + 1)
             raise err
 
+        repeatable = is_repeatable(ctx.method)
         ms_before = self.ms_token
         eff_device_id = device_id if device_id is not None else self.device_id
         eff_verify_fp = verify_fp if verify_fp is not None else self.verify_fp
@@ -518,7 +524,7 @@ class HttpClient:
         try:
             r = self._send_once(ctx.method, url, ctx.headers, ctx.body)
         except (CurlError, OSError) as exc:
-            if _rate_retry < self.max_retries:
+            if _rate_retry < self.max_retries and retry_error(exc, repeatable=repeatable):
                 if self.proxy_pool is not None:
                     self.set_proxy(self.proxy_pool.next())
                 self._backoff_sleep(_rate_retry)
@@ -532,7 +538,9 @@ class HttpClient:
             return _fail(exceptions.AuthError(f"{r.status_code}: {r.text[:200]}"))
 
         if r.status_code in TRANSIENT_HTTP_STATUSES:
-            if _rate_retry < self.max_retries:
+            if _rate_retry < self.max_retries and retry_status(
+                r.status_code, repeatable=repeatable
+            ):
                 if self.proxy_pool is not None:
                     self.set_proxy(self.proxy_pool.next())
                 self._backoff_sleep(_rate_retry)

@@ -1137,6 +1137,7 @@ class DirectService:
                 "Accept": "application/x-protobuf",
             },
             timeout=config.DEFAULT_TIMEOUT,
+            repeatable=path in ep_direct.IM_READ_PATHS,
         )
         if r.status_code in (401, 403):
             raise exceptions.AuthError(f"IM auth error ({r.status_code})")

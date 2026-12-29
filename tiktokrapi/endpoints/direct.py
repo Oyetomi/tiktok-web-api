@@ -57,6 +57,14 @@ IM_PATH_RECALL_MESSAGE = "/v1/message/recall"
 IM_PATH_SET_PROPERTY = "/v1/message/set_property"
 IM_PATH_INPUT_STATUS = "/v1/client/input_status"
 
+# These POSTs only read, so they are safe to retry.
+IM_READ_PATHS = frozenset({
+    IM_PATH_INBOX_COMBO,
+    IM_PATH_MESSAGES,
+    IM_PATH_CONVERSATIONS,
+    IM_PATH_CONVERSATION_INFO,
+})
+
 
 def build_direct_relations(
     *,

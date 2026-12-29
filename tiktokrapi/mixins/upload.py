@@ -227,6 +227,7 @@ class UploadMixin(_ClientMixinBase):
                 "Accept": "application/json",
             },
             timeout=config.DEFAULT_TIMEOUT,
+            repeatable=True,
         )
         try:
             proj = pr.json()
@@ -343,6 +344,7 @@ class UploadMixin(_ClientMixinBase):
             },
             timeout=config.DEFAULT_TIMEOUT,
             ingest_cookies=False,
+            repeatable=True,
         )
         if fr.status_code != 200:
             raise UploadError(f"finish failed: {fr.status_code} {fr.text[:200]}")
@@ -363,6 +365,7 @@ class UploadMixin(_ClientMixinBase):
             data=commit_body,
             headers=commit_headers,
             timeout=config.DEFAULT_TIMEOUT,
+            repeatable=True,
         )
         if cr.status_code != 200:
             raise UploadError(f"CommitUploadInner failed: {cr.status_code} {cr.text[:200]}")

@@ -13,9 +13,17 @@ from curl_cffi import CurlError
 
 from tiktokrapi import _ui, cli, exceptions
 from tiktokrapi._ui import UI
-from tiktokrapi.im_proto import DirectMessage, IMInboxPage, IMResponse
+from tiktokrapi.im_proto import (
+    ConversationCoreInfo,
+    ConversationInfo,
+    ConversationListPage,
+    DirectMessage,
+    IMInboxPage,
+    IMResponse,
+)
 from tiktokrapi.types import (
     Comment,
+    ExploreCategory,
     Hashtag,
     Music,
     SubtitleInfo,
@@ -535,3 +543,95 @@ def test_login_problems(run, monkeypatch, login_client):
 
     monkeypatch.setattr("builtins.input", no_terminal)
     assert "there is no terminal" in run("login")[2]
+
+
+# --- actions, batch downloads, LIVE, and messages ---------------------------------------------
+
+
+def test_rejected_action_fails_the_command(run, monkeypatch):
+    rejected = {"status_code": 8, "status_msg": "Too fast"}
+    monkeypatch.setattr(FakeClient, "like", lambda self, _: rejected, raising=False)
+    code, out, err = run("like", "123")
+    assert (code, out) == (1, "")
+    assert "TikTok rejected this action: Too fast (code 8)." in err
+    code, out, err = run("like", "123", "--json")
+    assert code == 1 and json.loads(out) == rejected and "Too fast" in err
+
+
+def test_batch_download_reports_failures(run, monkeypatch):
+    good, bad = make_video(id="1"), make_video(id="2")
+    monkeypatch.setattr(FakeClient, "iter_user_posts", lambda self, _user, amount: iter([good, bad]))
+    save = FakeClient.video_download
+
+    def flaky(self, video_id, folder, video):
+        if video_id == "2":
+            raise exceptions.RateLimited("429")
+        return save(self, video_id, folder, video)
+
+    monkeypatch.setattr(FakeClient, "video_download", flaky)
+    code, out, err = run("download", "--user", "someone")
+    assert (code, out) == (1, "1.mp4\n")
+    assert "1 of 2 videos could not be saved." in err and "limiting your connection" in err
+
+
+def test_batch_download_with_nothing_new_is_not_a_failure(run, monkeypatch, tmp_path):
+    monkeypatch.setattr(FakeClient, "iter_user_posts", lambda self, _user, amount: iter([self.video]))
+    (tmp_path / "seen.txt").write_text(FakeClient.video.id + "\n")
+    code, out, err = run("download", "--user", "someone", "--count", "1", "--archive", "seen.txt", tty=True)
+    assert code == 0 and "Nothing new to save (1 skipped)." in out and not err
+
+
+@pytest.mark.parametrize(("options", "limit"), [([], 0), (["--count", "3"], 3), (["--count", "0"], 0)])
+def test_live_watch_only_stops_when_asked(run, monkeypatch, options, limit):
+    seen = {}
+
+    def stream(self, _target, *, max_events, duration_s):
+        seen["limit"] = max_events
+        return iter([])
+
+    monkeypatch.setattr(FakeClient, "stream_live_events", stream, raising=False)
+    code, out, _ = run("live", "--watch", "@someone", *options)
+    assert code == 0 and seen["limit"] == limit
+    assert "Nothing came through" in out
+
+
+def test_explore_categories_show_names_and_ids_only(run, monkeypatch):
+    category = ExploreCategory(type=104, name="Comedy", text="pc_web_explorePage_topics_comedy")
+    monkeypatch.setattr(FakeClient, "explore_categories", lambda self: [category], raising=False)
+    _, out, _ = run("explore", "--categories")
+    assert "Comedy" in out and "104" in out and "pc_web" not in out
+
+
+def test_notifications_say_what_happened(run, monkeypatch):
+    notices = [
+        {"type": 41, "digg": {"from_user": [{"unique_id": "ada"}, {"unique_id": "bob"}, {"unique_id": "cy"}]}},
+        {"type": 31, "comment": {"comment": {"text": "So\x1b good", "user": {"nickname": "Dee"}}}},
+        {"type": 33, "follow": {"from_user": {"unique_id": "eve"}}},
+        {"type": 999, "nid": "5"},
+    ]
+    data = {"notice_lists": [{"notice_list": notices}], "notice_count": [{"group": 2, "count": 4}, {"group": 3, "count": 0}]}
+    monkeypatch.setattr(FakeClient, "notifications", lambda self: data, raising=False)
+    monkeypatch.setattr(FakeClient, "notification_counts", lambda self: data, raising=False)
+    _, out, _ = run("notifications")
+    lines = [" ".join(ln.split()) for ln in out.splitlines()[2:]]
+    assert lines == ["– Like @ada and 2 others", "– Comment Dee · So good", "– New follower @eve", "– Other"]
+    _, out, _ = run("notifications", "--counts")
+    assert "Group 2 4 unread" in " ".join(out.split()) and "Group 3" not in out
+
+
+def test_dm_list_shows_the_ids_other_commands_need(run, monkeypatch):
+    chat = ConversationInfo(conversation_id="0:1:10:20", conversation_short_id=77, conversation_type=1,
+                            badge_count=3, core_info=ConversationCoreInfo(name="Ada"))
+    resp = IMResponse(cmd=2006, conversation_list=ConversationListPage(conversations=[chat]))
+    monkeypatch.setattr(FakeClient, "direct_conversations", lambda self, limit: resp, raising=False)
+    _, out, _ = run("dm", "list")
+    assert "Ada" in out and "0:1:10:20" in out and "77" in out
+
+
+def test_refused_dm_fails_the_command(run, monkeypatch):
+    refused = IMResponse(cmd=100, status_code=7, error_desc="blocked")
+    monkeypatch.setattr(FakeClient, "direct_send", lambda self, *a, **k: refused, raising=False)
+    code, out, err = run("dm", "send", "0:1:10:20", "hi", "--short-id", "77")
+    assert (code, out) == (1, "") and "TikTok refused this request: blocked (code 7)." in err
+    code, out, _ = run("dm", "send", "0:1:10:20", "hi", "--short-id", "77", "--json")
+    assert code == 1 and json.loads(out)["status_code"] == 7

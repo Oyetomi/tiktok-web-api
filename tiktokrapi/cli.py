@@ -37,7 +37,8 @@ from ._ui import (
     wrap,
 )
 from ._ui import count as short
-from .im_proto import DirectMessage
+from .endpoints.interact import check_action_response
+from .im_proto import ConversationInfo, DirectMessage, IMResponse
 from .mixins.feed import parse_webvtt_transcript
 from .settings import ClientSettings
 from .signer import Signer
@@ -46,6 +47,7 @@ from .types import Comment, ExploreCategory, LiveRoom, Playlist, User, Video
 DEFAULT_SETTINGS = "settings.json"
 DEFAULT_QR_FILE = "tiktok_login_qr.png"
 
+ALL_CATEGORIES = "120"  # Explore's "All" category
 VISIBILITY_MAP: dict[str, int] = {"public": 0, "friends": 1, "private": 2}
 
 # (command, arguments, summary) — drives both the overview and each command's own help.
@@ -302,6 +304,34 @@ def show_inbox(ui: UI, messages: list[DirectMessage], own_id: str) -> None:
                 print(" " * 23 + line)
 
 
+def _chat_ids(chat: ConversationInfo) -> str:
+    return f"{chat.conversation_id}  short ID {chat.conversation_short_id}"
+
+
+def show_conversations(ui: UI, chats: list[ConversationInfo]) -> None:
+    """Conversations with the two IDs that the other `dm` commands ask for."""
+    if not chats:
+        ui.heading("Conversations")
+        ui.empty("No conversations found.")
+        return
+    rows = []
+    for c in chats:
+        name = clean(c.core_info.name) if c.core_info else ""
+        rows.append(Row(title=name or ("Direct chat" if c.conversation_type == 1 else "Group chat"), muted=not name,
+                        cells=[str(c.badge_count)], below=ui.dim(_chat_ids(c))))
+    ui.table("Conversations", str(len(chats)), [("Unread", 1)], rows)
+
+
+def show_messages(ui: UI, messages: list[DirectMessage]) -> None:
+    ui.heading("Messages", str(len(messages)))
+    if not messages:
+        ui.empty("No messages in this conversation.")
+    for m in messages:
+        print(f"  {ui.accent(str(m.sender))}  {ui.dim(f'{age(m.create_time)} · message {m.server_message_id}')}")
+        for line in wrap(_message_text(m), ui.reading_width - 4) or [ui.dim("Not a text message")]:
+            print(f"    {line}")
+
+
 def show_saved(ui: UI, name: str, facts: str, details: list[str], caption: str = "") -> None:
     print(f"{ui.good('✓')} Saved {ui.bold(name)}  {ui.dim(facts)}")
     if any(details):
@@ -370,10 +400,10 @@ def show_playlists(ui: UI, title: str, playlists: list[Playlist]) -> None:
 
 def show_categories(ui: UI, categories: list[ExploreCategory]) -> None:
     rows = [
-        Row(title=clean(c.name), cells=[str(c.type)], below=ui.dim(clean(c.text)))
+        Row(title=clean(c.name), cells=[str(c.type)])
         for c in categories
     ]
-    ui.table("Explore categories", str(len(categories)), [("Type", 1)], rows)
+    ui.table("Explore categories", str(len(categories)), [("ID", 1)], rows)
 
 
 def _live_json(r: LiveRoom) -> dict[str, Any]:
@@ -633,7 +663,7 @@ def cmd_download(args: argparse.Namespace, ui: UI) -> None:
     archived = _load_archive(archive_path)
     saved_paths: list[Path] = []
     skipped = 0
-    failed = 0
+    failures: list[Exception] = []
 
     with ui.status("Collecting posts…") as status, _open_client(args) as cl:
         targets: list[Video | str] = []
@@ -664,21 +694,22 @@ def cmd_download(args: argparse.Namespace, ui: UI) -> None:
                 saved_paths.append(out_path)
                 archived.add(vid.id)
                 _append_archive(archive_path, vid.id)
-            except exceptions.TikTokError:
-                failed += 1
+            except exceptions.TikTokError as exc:
+                failures.append(exc)
 
     if not ui.tty:
         for p in saved_paths:
             print(p)
-        return
-    note = f"{len(saved_paths)} saved"
-    if skipped:
-        note += f" · {skipped} skipped"
-    if failed:
-        note += f" · {failed} failed"
-    print(f"{ui.good('✓')} Batch download complete  {ui.dim(note)}")
-    for p in saved_paths:
-        print(f"  {p}")
+    elif saved_paths:
+        note = f"{skipped} skipped" if skipped else ""
+        print(f"{ui.good('✓')} Saved {ui.bold(plural(len(saved_paths), 'video'))}  {ui.dim(note)}".rstrip())
+        for p in saved_paths:
+            print(f"  {p}")
+    elif not failures:
+        ui.empty(f"Nothing new to save ({skipped} skipped)." if skipped else "No videos found.")
+    if failures:
+        raise CLIError(f"{len(failures)} of {plural(len(targets), 'video')} could not be saved.",
+                       f"First problem: {_explain(failures[0], args)[0]}")
 
 
 def cmd_photo(args: argparse.Namespace, ui: UI) -> None:
@@ -730,14 +761,15 @@ def cmd_explore(args: argparse.Namespace, ui: UI) -> None:
             return
         show_categories(ui, cats)
         return
-    cat: int | str = args.category
-    with ui.status(f"Loading Explore ({cat})…"), _open_client(args) as cl:
+    cat = args.category
+    title = "Explore" if cat == ALL_CATEGORIES else f"Explore · {clean(cat)}"
+    with ui.status("Loading Explore…"), _open_client(args) as cl:
         videos, _ = cl.explore(cat, count=args.count)
     videos = videos[: args.count] if args.count > 0 else videos
     if args.as_json:
         _json([_video_json(v) for v in videos])
         return
-    _list_videos(ui, f"Explore ({cat})", plural(len(videos), "video"), videos,
+    _list_videos(ui, title, plural(len(videos), "video"), videos,
                  empty="TikTok returned no Explore videos for this category.")
 
 
@@ -775,16 +807,16 @@ def _live_event_json(ev: Any) -> dict[str, Any]:
 
 
 def cmd_live(args: argparse.Namespace, ui: UI) -> None:
+    count = 10 if args.count is None else args.count
     if args.watch:
         target = args.watch.strip()
+        limit = max(0, args.count or 0)  # watching has no limit unless one is given
         with _open_client(args) as cl:
             if not args.as_json:
-                ui.heading(f"LIVE stream · {clean(target)}", "WebSocket PushFrame")
-            for ev in cl.stream_live_events(
-                target,
-                max_events=args.count if args.count > 0 else 0,
-                duration_s=args.seconds,
-            ):
+                ui.heading(f"LIVE · {clean(target)}", "" if limit or args.seconds else "Ctrl-C to stop")
+            received = 0
+            for ev in cl.stream_live_events(target, max_events=limit, duration_s=args.seconds):
+                received += 1
                 if args.as_json:
                     print(json.dumps(_live_event_json(ev), ensure_ascii=False), flush=True)
                     continue
@@ -802,6 +834,8 @@ def cmd_live(args: argparse.Namespace, ui: UI) -> None:
                     print(f"  {ui.dim('JOIN')} {who} ({ev.member.count} watching)", flush=True)
                 elif ev.room_user_seq is not None:
                     print(f"  {ui.dim('VIEWERS')} {ev.room_user_seq.viewer_count}", flush=True)
+            if not received and not args.as_json:
+                ui.empty("Nothing came through. The stream may have ended.")
         return
     if args.check:
         ids = [x.strip() for x in args.check.split(",") if x.strip()]
@@ -827,7 +861,7 @@ def cmd_live(args: argparse.Namespace, ui: UI) -> None:
     if args.gifts:
         with ui.status(f"Loading gifts for room {args.gifts}…"), _open_client(args) as cl:
             gifts = cl.live_gift_list(args.gifts)
-        gifts = gifts[: args.count] if args.count > 0 else gifts
+        gifts = gifts[:count] if count > 0 else gifts
         if args.as_json:
             _json([g.model_dump(mode="json") for g in gifts])
             return
@@ -837,7 +871,7 @@ def cmd_live(args: argparse.Namespace, ui: UI) -> None:
         return
     if args.search:
         with ui.status("Searching LIVE streams…") as status, _open_client(args) as cl:
-            rooms = _collect(cl.iter_search_live(args.search, amount=args.count), args.count, status, "streams")
+            rooms = _collect(cl.iter_search_live(args.search, amount=count), count, status, "streams")
         if args.as_json:
             _json([_live_json(r) for r in rooms])
             return
@@ -971,6 +1005,28 @@ def cmd_following_feed(args: argparse.Namespace, ui: UI) -> None:
                  empty="No videos returned from the Following feed.")
 
 
+NOTICE_LABELS = {"digg": "Like", "comment": "Comment", "follow": "New follower", "at": "Mention"}
+
+
+def _describe_notice(notice: dict[str, Any]) -> tuple[str, str, str]:
+    """`(label, who, text)`. Each notification carries one block named after what happened."""
+    for key, label in NOTICE_LABELS.items():
+        block = notice.get(key)
+        if not isinstance(block, dict):
+            continue
+        nested = block.get("comment")
+        comment: dict[str, Any] = nested if isinstance(nested, dict) else {}
+        user = block.get("from_user") or block.get("user_info") or comment.get("user") or {}
+        others = len(user) - 1 if isinstance(user, list) else 0
+        user = user[0] if isinstance(user, list) and user else user
+        handle, name = (clean(user.get(k)) for k in ("unique_id", "nickname")) if isinstance(user, dict) else ("", "")
+        who = f"@{handle}" if handle else name
+        if who and others > 0:
+            who += f" and {plural(others, 'other')}"
+        return label, who, clean(comment.get("text"))
+    return "Other", "", ""
+
+
 def cmd_notifications(args: argparse.Namespace, ui: UI) -> None:
     with ui.status("Loading notifications…"), _open_client(args) as cl:
         if not cl.http.is_logged_in:
@@ -980,39 +1036,36 @@ def cmd_notifications(args: argparse.Namespace, ui: UI) -> None:
         _json(data)
         return
     if args.counts:
-        entries = [
-            e for e in (data.get("notice_count") or [])
-            if isinstance(e, dict) and (e.get("count") or 0) > 0
+        unread = [
+            (f"Group {e.get('group')}", f"{e['count']} unread") for e in (data.get("notice_count") or [])
+            if isinstance(e, dict) and e.get("count")
         ]
-        ui.heading("Notification counts", plural(len(entries), "active group"))
-        if not entries:
-            ui.empty("No unread notifications.")
-            return
-        for e in entries:
-            print(f"  group={e.get('group'):<6} count={e.get('count')}")
+        ui.heading("Unread notifications")
+        if unread:
+            ui.fields(unread)
+        else:
+            ui.empty("Nothing unread.")
         return
     groups = data.get("notice_lists") or []
     items = [n for g in groups if isinstance(g, dict) for n in (g.get("notice_list") or [])]
-    ui.heading("Notifications", plural(len(items), "item"))
+    ui.heading("Notifications", str(len(items)))
     if not items:
-        ui.empty("No notifications returned.")
+        ui.empty("No notifications yet.")
         return
     for n in items:
-        when = age(n.get("create_time"))
-        ntype = n.get("type", "?")
-        print(f"  {ui.dim(when):<10} type={ntype}  id={n.get('nid', '')}")
+        label, who, text = _describe_notice(n)
+        when = f"{age(n.get('create_time')):>4}"
+        print(f"  {ui.dim(when)}  {label:<13}"
+              f"{ui.dots(ui.accent(who) if who else '', truncate(text, ui.reading_width - 40))}".rstrip())
 
 
-def _print_action_result(ui: UI, verb: str, data: dict[str, Any], *, as_json: bool) -> None:
+def _finish_action(ui: UI, done: str, data: dict[str, Any], *, as_json: bool) -> None:
+    """Report an action, and fail the command if TikTok rejected it."""
     if as_json:
         _json(data)
-        return
-    code = data.get("status_code", data.get("statusCode", 0))
-    if code == 0:
-        print(f"{ui.good('✓')} {verb}")
-    else:
-        msg = clean(str(data.get("status_msg") or data.get("statusMsg") or ""))
-        print(f"{ui.warn('!')} {verb} returned status_code={code}" + (f" ({msg})" if msg else ""))
+    check_action_response(data)
+    if not as_json:
+        print(f"{ui.good('✓')} {done}")
 
 
 def cmd_like(args: argparse.Namespace, ui: UI) -> None:
@@ -1020,7 +1073,7 @@ def cmd_like(args: argparse.Namespace, ui: UI) -> None:
         if not cl.http.is_logged_in:
             raise exceptions.AuthError("Not logged in")
         data = cl.unlike(args.target) if args.undo else cl.like(args.target)
-    _print_action_result(ui, "Unliked video" if args.undo else "Liked video", data, as_json=args.as_json)
+    _finish_action(ui, "Unliked video" if args.undo else "Liked video", data, as_json=args.as_json)
 
 
 def cmd_favorite(args: argparse.Namespace, ui: UI) -> None:
@@ -1028,7 +1081,7 @@ def cmd_favorite(args: argparse.Namespace, ui: UI) -> None:
         if not cl.http.is_logged_in:
             raise exceptions.AuthError("Not logged in")
         data = cl.unfavorite(args.target) if args.undo else cl.favorite(args.target)
-    _print_action_result(ui, "Removed from favorites" if args.undo else "Added to favorites", data, as_json=args.as_json)
+    _finish_action(ui, "Removed from favorites" if args.undo else "Added to favorites", data, as_json=args.as_json)
 
 
 def cmd_follow(args: argparse.Namespace, ui: UI) -> None:
@@ -1037,7 +1090,7 @@ def cmd_follow(args: argparse.Namespace, ui: UI) -> None:
         if not cl.http.is_logged_in:
             raise exceptions.AuthError("Not logged in")
         data = cl.unfollow(name) if args.undo else cl.follow(name)
-    _print_action_result(ui, f"{'Unfollowed' if args.undo else 'Followed'} @{name}", data, as_json=args.as_json)
+    _finish_action(ui, f"{'Unfollowed' if args.undo else 'Followed'} @{name}", data, as_json=args.as_json)
 
 
 def cmd_comment(args: argparse.Namespace, ui: UI) -> None:
@@ -1045,7 +1098,7 @@ def cmd_comment(args: argparse.Namespace, ui: UI) -> None:
         if not cl.http.is_logged_in:
             raise exceptions.AuthError("Not logged in")
         data = cl.comment(args.target, args.text, reply_id=args.reply_to)
-    _print_action_result(ui, "Posted reply" if args.reply_to else "Posted comment", data, as_json=args.as_json)
+    _finish_action(ui, "Posted reply" if args.reply_to else "Posted comment", data, as_json=args.as_json)
 
 
 def cmd_delete(args: argparse.Namespace, ui: UI) -> None:
@@ -1053,7 +1106,7 @@ def cmd_delete(args: argparse.Namespace, ui: UI) -> None:
         if not cl.http.is_logged_in:
             raise exceptions.AuthError("Not logged in")
         data = cl.delete_video(args.target)
-    _print_action_result(ui, "Deleted video", data, as_json=args.as_json)
+    _finish_action(ui, "Deleted video", data, as_json=args.as_json)
 
 
 def cmd_visibility(args: argparse.Namespace, ui: UI) -> None:
@@ -1062,7 +1115,7 @@ def cmd_visibility(args: argparse.Namespace, ui: UI) -> None:
         if not cl.http.is_logged_in:
             raise exceptions.AuthError("Not logged in")
         data = cl.visibility(args.target, visibility=vis_int)
-    _print_action_result(ui, f"Updated visibility to {args.level}", data, as_json=args.as_json)
+    _finish_action(ui, f"Updated visibility to {args.level}", data, as_json=args.as_json)
 
 
 def cmd_upload(args: argparse.Namespace, ui: UI) -> None:
@@ -1081,191 +1134,99 @@ def cmd_upload(args: argparse.Namespace, ui: UI) -> None:
             schedule_time=args.schedule,
             poster_delay=args.poster_delay,
         )
-    _print_action_result(ui, f"Uploaded {args.file}", data, as_json=args.as_json)
+    _finish_action(ui, f"Uploaded {args.file}", data, as_json=args.as_json)
+
+
+def _finish_dm(ui: UI, resp: IMResponse, done: str, *, as_json: bool, **extra: Any) -> None:
+    """Report a direct message request, and fail the command if TikTok refused it."""
+    if as_json:
+        _json({"cmd": resp.cmd, "status_code": resp.status_code, "error_desc": resp.error_desc, **extra})
+    if resp.status_code != 0:
+        reason = clean(resp.error_desc)
+        raise CLIError(f"TikTok refused this request{f': {reason}' if reason else ''} (code {resp.status_code}).")
+    if done and not as_json:
+        print(f"{ui.good('✓')} {done}")
+
+
+def _maybe_dict(value: Any) -> dict[str, Any] | None:
+    return asdict(value) if value else None
 
 
 def cmd_dm(args: argparse.Namespace, ui: UI) -> None:
-    if not args.dm_action:
+    action, as_json = args.dm_action, args.as_json
+    if not action:
         raise CLIError(
             "Choose a DM action: list, info, create, read, send, recall, react, mark-read, or typing.",
             "See: tiktokrapi dm --help",
         )
-    with ui.status("Talking to TikTok IM…"), _open_client(args) as cl:
+    with ui.status("Contacting TikTok…"), _open_client(args) as cl:
         if not cl.http.is_logged_in:
             raise exceptions.AuthError("Not logged in")
-        action = args.dm_action
         if action == "list":
             resp = cl.direct_conversations(limit=args.limit)
-            cl_page = resp.conversation_list
-            convs = cl_page.conversations if cl_page else []
-            if args.as_json:
-                _json({
-                    "cmd": resp.cmd,
-                    "status_code": resp.status_code,
-                    "error_desc": resp.error_desc,
-                    "has_more": cl_page.has_more if cl_page else False,
-                    "next_cursor": cl_page.next_cursor if cl_page else 0,
-                    "conversations": [asdict(c) for c in convs],
-                })
-                return
-            ui.heading("Conversations", plural(len(convs), "thread"))
-            if not convs:
-                ui.empty("No conversations returned.")
-                return
-            for c in convs:
-                name = clean(c.core_info.name) if c.core_info and c.core_info.name else c.conversation_id
-                print(f"  {name}  {ui.dim(f'short_id={c.conversation_short_id} unread={c.badge_count}')}")
-            return
-        if action == "info":
-            resp = cl.direct_conversation_info(
-                args.conversation_id, conversation_short_id=args.short_id
+        elif action == "create":
+            resp = cl.direct_create_conversation(
+                args.participants, conversation_type=2 if len(args.participants) > 2 else 1, name=args.name
             )
-            if args.as_json:
-                _json({
-                    "cmd": resp.cmd,
-                    "status_code": resp.status_code,
-                    "error_desc": resp.error_desc,
-                    "conversation": asdict(resp.conversation_info) if resp.conversation_info else None,
-                })
-                return
-            ui.heading(f"Conversation {args.conversation_id}", f"status {resp.status_code}")
-            if resp.conversation_info:
-                ci = resp.conversation_info
-                print(f"  short_id={ci.conversation_short_id} type={ci.conversation_type} participants={ci.participants_count} unread={ci.badge_count}")
-            return
-        if action == "create":
-            uids = [int(x) for x in args.participants]
-            conv_type = 2 if len(uids) > 2 else 1
-            resp = cl.direct_create_conversation(uids, conversation_type=conv_type, name=args.name)
-            if args.as_json:
-                _json({
-                    "cmd": resp.cmd,
-                    "status_code": resp.status_code,
-                    "error_desc": resp.error_desc,
-                    "result": asdict(resp.create_conversation) if resp.create_conversation else None,
-                })
-                return
-            if resp.status_code == 0 and resp.create_conversation and resp.create_conversation.conversation:
-                ci = resp.create_conversation.conversation
-                print(f"{ui.good('✓')} Conversation {ci.conversation_id} (short_id={ci.conversation_short_id})")
+        else:
+            chat, short_id = args.conversation_id, args.short_id
+            if action == "info":
+                resp = cl.direct_conversation_info(chat, conversation_short_id=short_id)
+            elif action == "read":
+                resp = cl.direct_messages(chat, conversation_short_id=short_id, limit=args.limit)
+            elif action == "send":
+                resp = cl.direct_send(chat, args.text, conversation_short_id=short_id)
+            elif action == "recall":
+                resp = cl.direct_recall_message(
+                    chat, conversation_short_id=short_id, server_message_id=args.msg_id
+                )
+            elif action == "react":
+                resp = cl.direct_react(chat, conversation_short_id=short_id, server_message_id=args.msg_id,
+                                       key=args.emoji, remove=args.remove)
+            elif action == "mark-read":
+                resp = cl.direct_mark_read(chat, conversation_short_id=short_id, read_message_index=args.index)
             else:
-                print(f"{ui.warn('!')} IM returned status={resp.status_code} ({clean(resp.error_desc)})")
-            return
-        if action == "send":
-            resp = cl.direct_send(
-                args.conversation_id,
-                args.text,
-                conversation_short_id=args.short_id,
-            )
-            if args.as_json:
-                _json({
-                    "cmd": resp.cmd,
-                    "status_code": resp.status_code,
-                    "error_desc": resp.error_desc,
-                    "log_id": resp.log_id,
-                    "send_result": asdict(resp.send_result) if resp.send_result else None,
-                })
-                return
-            if resp.status_code == 0:
-                mid = resp.send_result.server_message_id if resp.send_result else 0
-                suffix = f" (msg_id={mid})" if mid else ""
-                print(f"{ui.good('✓')} Sent message to {args.conversation_id}{suffix}")
-            else:
-                print(f"{ui.warn('!')} IM returned status={resp.status_code} ({clean(resp.error_desc)})")
-            return
-        if action == "recall":
-            resp = cl.direct_recall_message(
-                args.conversation_id,
-                conversation_short_id=args.short_id,
-                server_message_id=args.msg_id,
-            )
-            if args.as_json:
-                _json({
-                    "cmd": resp.cmd,
-                    "status_code": resp.status_code,
-                    "error_desc": resp.error_desc,
-                    "recall_result": asdict(resp.recall_result) if resp.recall_result else None,
-                })
-                return
-            if resp.status_code == 0:
-                print(f"{ui.good('✓')} Recalled message {args.msg_id}")
-            else:
-                print(f"{ui.warn('!')} IM returned status={resp.status_code} ({clean(resp.error_desc)})")
-            return
-        if action == "react":
-            resp = cl.direct_react(
-                args.conversation_id,
-                conversation_short_id=args.short_id,
-                server_message_id=args.msg_id,
-                key=args.emoji,
-                remove=args.remove,
-            )
-            if args.as_json:
-                _json({
-                    "cmd": resp.cmd,
-                    "status_code": resp.status_code,
-                    "error_desc": resp.error_desc,
-                    "modify_property": asdict(resp.modify_property) if resp.modify_property else None,
-                })
-                return
-            verb = "Removed reaction" if args.remove else "Reacted"
-            if resp.status_code == 0:
-                print(f"{ui.good('✓')} {verb} {args.emoji} on {args.msg_id}")
-            else:
-                print(f"{ui.warn('!')} IM returned status={resp.status_code} ({clean(resp.error_desc)})")
-            return
-        if action == "mark-read":
-            resp = cl.direct_mark_read(
-                args.conversation_id,
-                conversation_short_id=args.short_id,
-                read_message_index=args.index,
-            )
-            if args.as_json:
-                _json({"cmd": resp.cmd, "status_code": resp.status_code, "error_desc": resp.error_desc})
-                return
-            if resp.status_code == 0:
-                print(f"{ui.good('✓')} Marked {args.conversation_id} as read")
-            else:
-                print(f"{ui.warn('!')} IM returned status={resp.status_code} ({clean(resp.error_desc)})")
-            return
-        if action == "typing":
-            resp = cl.direct_typing(
-                args.conversation_id,
-                conversation_short_id=args.short_id,
-                typing=not args.stop,
-            )
-            if args.as_json:
-                _json({"cmd": resp.cmd, "status_code": resp.status_code, "error_desc": resp.error_desc})
-                return
-            if resp.status_code == 0:
-                print(f"{ui.good('✓')} Sent {'clear-input' if args.stop else 'typing'} status")
-            else:
-                print(f"{ui.warn('!')} IM returned status={resp.status_code} ({clean(resp.error_desc)})")
-            return
-        resp = cl.direct_messages(
-            args.conversation_id,
-            conversation_short_id=args.short_id,
-            limit=args.limit,
-        )
-    page = resp.conversation_messages
-    msgs = page.messages if page else []
-    if args.as_json:
-        _json({
-            "cmd": resp.cmd,
-            "status_code": resp.status_code,
-            "error_desc": resp.error_desc,
-            "log_id": resp.log_id,
-            "has_more": page.has_more if page else False,
-            "next_cursor": page.next_cursor if page else 0,
-            "messages": [asdict(m) for m in msgs],
-        })
-        return
-    ui.heading(f"Conversation {args.conversation_id}", plural(len(msgs), "message"))
-    if not msgs:
-        ui.empty(f"No messages decoded (status={resp.status_code}, {len(resp.body_raw)} bytes).")
-        return
-    for m in msgs:
-        print(f"  {ui.dim(str(m.sender)):<20} {clean(m.text)}  {ui.dim(f'id={m.server_message_id}')}")
+                resp = cl.direct_typing(chat, conversation_short_id=short_id, typing=not args.stop)
+
+    if action == "list":
+        page = resp.conversation_list
+        chats = page.conversations if page else []
+        _finish_dm(ui, resp, "", as_json=as_json, has_more=page.has_more if page else False,
+                   next_cursor=page.next_cursor if page else 0, conversations=[asdict(c) for c in chats])
+        if not as_json:
+            show_conversations(ui, chats)
+    elif action == "read":
+        messages = resp.conversation_messages
+        found = messages.messages if messages else []
+        _finish_dm(ui, resp, "", as_json=as_json, log_id=resp.log_id,
+                   has_more=messages.has_more if messages else False,
+                   next_cursor=messages.next_cursor if messages else 0, messages=[asdict(m) for m in found])
+        if not as_json:
+            show_messages(ui, found)
+    elif action == "info":
+        info = resp.conversation_info
+        _finish_dm(ui, resp, "", as_json=as_json, conversation=_maybe_dict(info))
+        if not as_json:
+            show_conversations(ui, [info] if info else [])
+    elif action == "create":
+        created = resp.create_conversation.conversation if resp.create_conversation else None
+        done = f"Conversation ready  {ui.dim(_chat_ids(created))}" if created else ""
+        _finish_dm(ui, resp, done, as_json=as_json, result=_maybe_dict(resp.create_conversation))
+        if not created and not as_json:
+            raise CLIError("TikTok did not return a conversation.")
+    elif action == "send":
+        sent = resp.send_result
+        suffix = f"  {ui.dim(f'message {sent.server_message_id}')}" if sent and sent.server_message_id else ""
+        _finish_dm(ui, resp, f"Sent{suffix}", as_json=as_json, log_id=resp.log_id, send_result=_maybe_dict(sent))
+    elif action == "recall":
+        _finish_dm(ui, resp, "Message unsent", as_json=as_json, recall_result=_maybe_dict(resp.recall_result))
+    elif action == "react":
+        done = f"Removed {args.emoji}" if args.remove else f"Reacted with {args.emoji}"
+        _finish_dm(ui, resp, done, as_json=as_json, modify_property=_maybe_dict(resp.modify_property))
+    elif action == "mark-read":
+        _finish_dm(ui, resp, "Marked as read", as_json=as_json)
+    else:
+        _finish_dm(ui, resp, "Typing indicator cleared" if args.stop else "Typing indicator shown", as_json=as_json)
 
 
 def cmd_doctor(args: argparse.Namespace, ui: UI) -> None:
@@ -1572,19 +1533,20 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--count", type=int, metavar="n", default=10, help="how many videos to load (default: 10)")
 
     p = command("explore", cmd_explore, json_out=True)
-    p.add_argument("--category", default="120", help="category ID or name (default: 120 = All)")
+    p.add_argument("--category", default=ALL_CATEGORIES, help="category ID or name (default: 120 = All)")
     p.add_argument("--categories", action="store_true", help="list available Explore categories")
     p.add_argument("--count", type=int, metavar="n", default=10, help="how many videos to load (default: 10)")
 
     p = command("live", cmd_live, json_out=True)
     p.add_argument("target", nargs="?", default=None, help="@username or numeric room ID")
     p.add_argument("--watch", metavar="target", default=None, help="stream real-time LIVE chat/gifts/likes/viewers (@user or room ID)")
-    p.add_argument("--seconds", type=float, metavar="s", default=0.0, help="stop --watch after s seconds (0 = until Ctrl-C or --count)")
+    p.add_argument("--seconds", type=float, metavar="s", default=0.0, help="stop --watch after this many seconds")
     p.add_argument("--search", metavar="words", default=None, help="search active LIVE streams")
     p.add_argument("--check", metavar="room_ids", default=None, help="comma-separated room IDs to check alive status")
     p.add_argument("--batch", metavar="room_ids", default=None, help="comma-separated room IDs to fetch in batch")
     p.add_argument("--gifts", metavar="room_id", default=None, help="list LIVE gifts for a room ID")
-    p.add_argument("--count", type=int, metavar="n", default=10, help="max results for --search, --gifts, or --watch (0 = unlimited for --watch)")
+    p.add_argument("--count", type=int, metavar="n", default=None,
+                   help="how many results to load (default: 10), or events to --watch (default: no limit)")
 
     p = command("playlist", cmd_playlist, json_out=True)
     p.add_argument("target", help="@username (list playlists) or numeric playlist ID (list videos)")
@@ -1668,64 +1630,64 @@ def _build_parser() -> argparse.ArgumentParser:
     dm = command("dm", cmd_dm, json_out=True)
     dm_sub = dm.add_subparsers(dest="dm_action", metavar="action", parser_class=_Parser)
 
-    dm_list = dm_sub.add_parser("list", description="List DM conversations (cmd=2006).")
+    dm_list = dm_sub.add_parser("list", description="List your conversations.")
     dm_list.add_argument("--limit", type=int, default=20, help="how many threads to load")
     dm_list.add_argument("--json", action="store_true", dest="as_json", help="print the raw data as JSON")
     add_shared(dm_list)
 
-    dm_info = dm_sub.add_parser("info", description="Fetch conversation metadata (cmd=608).")
-    dm_info.add_argument("conversation_id", help="conversation ID")
-    dm_info.add_argument("--short-id", type=int, required=True, help="conversation_short_id")
+    dm_info = dm_sub.add_parser("info", description="Show one conversation.")
+    dm_info.add_argument("conversation_id", help="conversation ID, shown by: tiktokrapi dm list")
+    dm_info.add_argument("--short-id", type=int, required=True, help="its short ID, shown by: tiktokrapi dm list")
     dm_info.add_argument("--json", action="store_true", dest="as_json", help="print the raw data as JSON")
     add_shared(dm_info)
 
-    dm_create = dm_sub.add_parser("create", description="Create a 1:1 or group conversation (cmd=609).")
-    dm_create.add_argument("participants", nargs="+", help="numeric participant user IDs")
+    dm_create = dm_sub.add_parser("create", description="Create a 1:1 or group conversation.")
+    dm_create.add_argument("participants", nargs="+", type=int, help="numeric user IDs")
     dm_create.add_argument("--name", default="", help="optional group name")
     dm_create.add_argument("--json", action="store_true", dest="as_json", help="print the raw data as JSON")
     add_shared(dm_create)
 
-    dm_send = dm_sub.add_parser("send", description="Send a direct message (cmd=100).")
-    dm_send.add_argument("conversation_id", help="conversation ID from tiktokrapi dm list --json")
+    dm_send = dm_sub.add_parser("send", description="Send a direct message.")
+    dm_send.add_argument("conversation_id", help="conversation ID, shown by: tiktokrapi dm list")
     dm_send.add_argument("text", help="message text")
-    dm_send.add_argument("--short-id", type=int, required=True, help="conversation_short_id")
+    dm_send.add_argument("--short-id", type=int, required=True, help="its short ID, shown by: tiktokrapi dm list")
     dm_send.add_argument("--json", action="store_true", dest="as_json", help="print the raw data as JSON")
     add_shared(dm_send)
 
-    dm_read = dm_sub.add_parser("read", description="Fetch messages in a conversation (cmd=301).")
-    dm_read.add_argument("conversation_id", help="conversation ID")
-    dm_read.add_argument("--short-id", type=int, required=True, help="conversation_short_id")
+    dm_read = dm_sub.add_parser("read", description="Read the messages in a conversation.")
+    dm_read.add_argument("conversation_id", help="conversation ID, shown by: tiktokrapi dm list")
+    dm_read.add_argument("--short-id", type=int, required=True, help="its short ID, shown by: tiktokrapi dm list")
     dm_read.add_argument("--limit", type=int, default=20, help="how many messages to load")
     dm_read.add_argument("--json", action="store_true", dest="as_json", help="print the raw data as JSON")
     add_shared(dm_read)
 
-    dm_recall = dm_sub.add_parser("recall", description="Unsend/recall a sent DM (cmd=702).")
-    dm_recall.add_argument("conversation_id", help="conversation ID")
-    dm_recall.add_argument("--short-id", type=int, required=True, help="conversation_short_id")
-    dm_recall.add_argument("--msg-id", type=int, required=True, help="server_message_id to recall")
+    dm_recall = dm_sub.add_parser("recall", description="Unsend a message.")
+    dm_recall.add_argument("conversation_id", help="conversation ID, shown by: tiktokrapi dm list")
+    dm_recall.add_argument("--short-id", type=int, required=True, help="its short ID, shown by: tiktokrapi dm list")
+    dm_recall.add_argument("--msg-id", type=int, required=True, help="message ID, shown by: tiktokrapi dm read")
     dm_recall.add_argument("--json", action="store_true", dest="as_json", help="print the raw data as JSON")
     add_shared(dm_recall)
 
-    dm_react = dm_sub.add_parser("react", description="Add or remove a DM reaction (cmd=705).")
-    dm_react.add_argument("conversation_id", help="conversation ID")
-    dm_react.add_argument("emoji", help="reaction key / emoji")
-    dm_react.add_argument("--short-id", type=int, required=True, help="conversation_short_id")
-    dm_react.add_argument("--msg-id", type=int, required=True, help="server_message_id")
+    dm_react = dm_sub.add_parser("react", description="Add or remove a DM reaction.")
+    dm_react.add_argument("conversation_id", help="conversation ID, shown by: tiktokrapi dm list")
+    dm_react.add_argument("emoji", help="the emoji to react with")
+    dm_react.add_argument("--short-id", type=int, required=True, help="its short ID, shown by: tiktokrapi dm list")
+    dm_react.add_argument("--msg-id", type=int, required=True, help="message ID, shown by: tiktokrapi dm read")
     dm_react.add_argument("--remove", action="store_true", help="remove instead of add")
     dm_react.add_argument("--json", action="store_true", dest="as_json", help="print the raw data as JSON")
     add_shared(dm_react)
 
-    dm_mark = dm_sub.add_parser("mark-read", description="Mark a conversation as read (cmd=604).")
-    dm_mark.add_argument("conversation_id", help="conversation ID")
-    dm_mark.add_argument("--short-id", type=int, required=True, help="conversation_short_id")
-    dm_mark.add_argument("--index", type=int, default=0, help="read_message_index")
+    dm_mark = dm_sub.add_parser("mark-read", description="Mark a conversation as read.")
+    dm_mark.add_argument("conversation_id", help="conversation ID, shown by: tiktokrapi dm list")
+    dm_mark.add_argument("--short-id", type=int, required=True, help="its short ID, shown by: tiktokrapi dm list")
+    dm_mark.add_argument("--index", type=int, default=0, help="position of the last message to mark")
     dm_mark.add_argument("--json", action="store_true", dest="as_json", help="print the raw data as JSON")
     add_shared(dm_mark)
 
-    dm_typing = dm_sub.add_parser("typing", description="Send typing / clear-input indicator (cmd=411).")
-    dm_typing.add_argument("conversation_id", help="conversation ID")
-    dm_typing.add_argument("--short-id", type=int, required=True, help="conversation_short_id")
-    dm_typing.add_argument("--stop", action="store_true", help="send CLEAR_INPUT instead of TYPING")
+    dm_typing = dm_sub.add_parser("typing", description="Show or clear the typing indicator.")
+    dm_typing.add_argument("conversation_id", help="conversation ID, shown by: tiktokrapi dm list")
+    dm_typing.add_argument("--short-id", type=int, required=True, help="its short ID, shown by: tiktokrapi dm list")
+    dm_typing.add_argument("--stop", action="store_true", help="clear the indicator instead of showing it")
     dm_typing.add_argument("--json", action="store_true", dest="as_json", help="print the raw data as JSON")
     add_shared(dm_typing)
 
@@ -1793,7 +1755,9 @@ def _explain(exc: Exception, args: argparse.Namespace) -> tuple[str, str]:
     if isinstance(exc, exceptions.PrivateAccount):
         return "This account or post is private.", "Log in with an approved account to view it."
     if isinstance(exc, exceptions.ActionBlocked):
-        return text, "TikTok rejected this action; slow down or check the account status."
+        detail = clean(exc.status_msg)
+        return (f"TikTok rejected this action{f': {detail}' if detail else ''} (code {exc.status_code}).",
+                "It may be limiting your account. Wait a while before you try again.")
     if isinstance(exc, (CurlError, exceptions.NetworkError)):
         return "Could not reach TikTok.", "Check your internet connection" + (" and the --proxy address." if args.proxy else ".")
     if isinstance(exc, (exceptions.SignatureError, exceptions.RateLimited)):

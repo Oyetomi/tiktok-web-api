@@ -189,7 +189,7 @@ class Row:
 
     title: str
     cells: list[str]
-    below: str
+    below: str = ""
     mark: str = ""
     muted: bool = False
 
@@ -338,7 +338,8 @@ class UI:
                 styled += f" {self.accent(row.mark)}"
             cells = right([row.cells[i] for i in shown], str)
             print(f"{self.dim(f'{n:>{lead - GUTTER}}')}  {styled}{fill}{jump}{cells}")
-            print(f"{' ' * lead}{row.below}")
+            if row.below:
+                print(f"{' ' * lead}{row.below}")
 
     def status(self, message: str) -> Status:
         return Status(message, enabled=self.status_line, color=self.color)
