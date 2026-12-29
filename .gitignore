@@ -9,6 +9,7 @@ session.json
 session*.json
 settings.json
 settings*.json
+tiktok_login_qr*.png
 cookies.json
 cookies*.json
 
@@ -46,8 +47,12 @@ dist/
 .DS_Store
 Thumbs.db
 
-# --- Node (optional legacy signer) ---
+# --- Node (web app, optional legacy signer) ---
 node_modules/
+web/.next/
+web/out/
+web/next-env.d.ts
+*.tsbuildinfo
 *.log
 tiktokrapi/signer/xbogus.js
 tiktokrapi/signer/xgnarly/

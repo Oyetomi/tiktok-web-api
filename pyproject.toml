@@ -38,6 +38,9 @@ exclude = [
     "tiktokrapi/signer/xgnarly/**",
 ]
 
+[tool.hatch.build.targets.sdist]
+only-include = ["tiktokrapi", "tests", "web", "THIRD_PARTY_NOTICES.md"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py310"

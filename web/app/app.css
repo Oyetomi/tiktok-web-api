@@ -1,0 +1,361 @@
+/* The design system: Tailwind v4 + shadcn/ui on Base UI. */
+@import "tailwindcss" source(none);
+@import "tw-animate-css";
+
+@source "./";
+@source "../components";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-sans: var(--font-plex-sans), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* Seven sizes, one job each. Line height comes from the element (1.5, or a leading-* class).
+     2xs keycaps · xs labels, meta, numbers · sm body and controls · md page titles, email text
+     lg panel titles · xl results · 2xl headline numbers */
+  --text-2xs: 11px;
+  --text-xs: 12px;
+  --text-xs--line-height: initial;
+  --text-sm: 13px;
+  --text-sm--line-height: initial;
+  --text-md: 14px;
+  --text-base: 14px;
+  --text-base--line-height: initial;
+  --text-lg: 16px;
+  --text-lg--line-height: initial;
+  --text-xl: 18px;
+  --text-xl--line-height: initial;
+  --text-2xl: 22px;
+  --text-2xl--line-height: initial;
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  /* Semantic colours */
+  --color-canvas: var(--canvas);
+  --color-panel: var(--panel);
+  --color-control: var(--control);
+  --color-control-hover: var(--control-hover);
+  --color-control-border: var(--control-border);
+  --color-kbd: var(--kbd);
+  --color-subtle: var(--subtle);
+  --color-faint: var(--faint);
+  --color-gold: var(--gold);
+  --color-gold-tint: var(--gold-tint);
+  --color-gold-ink: var(--gold-ink);
+  --color-ok: var(--ok);
+  --color-ok-tint: var(--ok-tint);
+  --color-warn: var(--warn);
+  --color-warn-tint: var(--warn-tint);
+  --color-hot: var(--hot);
+  --color-hot-tint: var(--hot-tint);
+  --color-gap: var(--gap);
+  --color-gap-tint: var(--gap-tint);
+  --color-social: var(--social);
+  --color-social-tint: var(--social-tint);
+  --color-info: var(--info);
+  --color-info-tint: var(--info-tint);
+  --color-grid-line: var(--grid-line);
+  --color-grid-head: var(--grid-head);
+  --color-row-hover: var(--row-hover);
+  --color-row-selected: var(--row-selected);
+
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+
+  --shadow-hairline: 0 0 0 1px var(--border);
+  --shadow-control: var(--control-shadow);
+  --shadow-kbd: var(--kbd-shadow);
+  --shadow-cta: inset 0 0 18px 4px var(--cta-glow);
+  --shadow-card: 0 1px 2px rgb(16 16 20 / 0.04);
+  --shadow-overlay: 0 0 0 1px var(--control-border), 0 12px 32px -8px rgb(0 0 0 / 0.28), 0 2px 6px rgb(0 0 0 / 0.12);
+
+  --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+:root {
+  --radius: 0.375rem;
+
+  /* light: white data surface, off-white chrome, ink text; gold is the brand accent */
+  --background: #ffffff;
+  --panel: #fafafa;
+  --canvas: #f6f6f7;
+  --foreground: #18181b;
+  --card: #ffffff;
+  --card-foreground: #18181b;
+  --popover: #ffffff;
+  --popover-foreground: #18181b;
+  --primary: #18181b;
+  --primary-foreground: #ffffff;
+  --secondary: #f4f4f5;
+  --secondary-foreground: #18181b;
+  --muted: #f4f4f5;
+  --muted-foreground: #5c5c64;
+  --subtle: #69696f;
+  --faint: #d9d9de;
+  --accent: #f1f1f3;
+  --accent-foreground: #18181b;
+  --destructive: #c4352f;
+  --border: #ebebee;
+  --input: rgb(0 0 0 / 0.1);
+  --ring: #3b74e6;
+
+  --control: #ffffff;
+  --control-hover: #f6f6f7;
+  --control-border: rgb(0 0 0 / 0.1);
+  --control-shadow: 0 1px 1.5px rgb(16 16 20 / 0.06), 0 1px 0.5px rgb(16 16 20 / 0.03);
+  --kbd: #f1f1f3;
+  --kbd-shadow: inset 0 -1px 0 rgb(0 0 0 / 0.09), 0 0 0 1px rgb(0 0 0 / 0.06);
+
+  /* primary action: molten-gold core with a bright rim */
+  --cta-bg: #8a6410;
+  --cta-bg-hover: #7a580c;
+  --cta-border: #6b4c06;
+  --cta-glow: rgb(246 206 110 / 0.5);
+  --cta-fg: #ffffff;
+
+  --gold: #b8860f;
+  --gold-ink: #8d6406;
+  --gold-tint: #fbf3df;
+  --ok: #1a7f45;
+  --ok-tint: #e7f3ec;
+  --warn: #846e04;
+  --warn-tint: #f8f3d8;
+  --hot: #c4352f;
+  --hot-tint: #fbeceb;
+  --gap: #b45309;
+  --gap-tint: #fcf0e4;
+  --social: #7a52d1;
+  --social-tint: #f1ebfc;
+  --info: #2f6feb;
+  --info-tint: #eaf0fd;
+
+  --grid-line: #efeff1;
+  --grid-head: #ffffff;
+  --row-hover: #f9f9fa;
+  --row-selected: #f1f5fe;
+
+  --plot-1: #b8860f;
+  --plot-2: #3b74e6;
+  --chart-1: #18181b;
+  --chart-2: #b8860f;
+  --chart-3: #2f6feb;
+  --chart-4: #1f8a4c;
+  --chart-5: #c2610c;
+
+  --sidebar: #fafafa;
+  --sidebar-foreground: #18181b;
+  --sidebar-primary: #18181b;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #f0f0f2;
+  --sidebar-accent-foreground: #18181b;
+  --sidebar-border: #ebebee;
+  --sidebar-ring: #3b74e6;
+}
+
+.dark {
+  /* near-black terminal: data on #0a0a0b, chrome on #0f0f11, hairlines at 8% white */
+  --background: #0a0a0b;
+  --panel: #0f0f11;
+  --canvas: #0c0c0e;
+  --foreground: #e4e4e7;
+  --card: #0f0f11;
+  --card-foreground: #e4e4e7;
+  --popover: #121214;
+  --popover-foreground: #e4e4e7;
+  --primary: #e4e4e7;
+  --primary-foreground: #0a0a0b;
+  --secondary: #161618;
+  --secondary-foreground: #e4e4e7;
+  --muted: #141416;
+  --muted-foreground: #94969c;
+  --subtle: #85878e;
+  --faint: #2c2d31;
+  --accent: #1f1f23;
+  --accent-foreground: #e4e4e7;
+  --destructive: #e5605a;
+  --border: #1c1c1f;
+  --input: rgb(255 255 255 / 0.08);
+  --ring: #6d9cf5;
+
+  --control: #111113;
+  --control-hover: #18181b;
+  --control-border: rgb(255 255 255 / 0.08);
+  --control-shadow: 0 0.5px 1.3px rgb(0 0 0 / 0.24), 0 1.2px 3.1px rgb(0 0 0 / 0.16), 0 2.3px 5.8px rgb(0 0 0 / 0.12);
+  --kbd: #1c1c1f;
+  --kbd-shadow: inset 0 1px 2px rgb(255 255 255 / 0.03), inset 0 -1px 2px rgb(0 0 0 / 0.2), 0 0.5px 1.3px rgb(0 0 0 / 0.24), 0 1.2px 3.1px rgb(0 0 0 / 0.16);
+
+  --cta-bg: #6e500c;
+  --cta-bg-hover: #7d5b0f;
+  --cta-border: #f0c45c;
+  --cta-glow: rgb(240 196 92 / 0.45);
+  --cta-fg: #fffaf0;
+
+  --gold: #e0ae4a;
+  --gold-ink: #ecc56f;
+  --gold-tint: rgb(224 174 74 / 0.12);
+  --ok: #22c55e;
+  --ok-tint: rgb(34 197 94 / 0.12);
+  --warn: #e6c84a;
+  --warn-tint: rgb(230 200 74 / 0.12);
+  --hot: #ef5a52;
+  --hot-tint: rgb(239 90 82 / 0.13);
+  --gap: #f08c3c;
+  --gap-tint: rgb(240 140 60 / 0.12);
+  --social: #a78bfa;
+  --social-tint: rgb(167 139 250 / 0.13);
+  --info: #6d9cf5;
+  --info-tint: rgb(109 156 245 / 0.13);
+
+  --grid-line: #18181b;
+  --grid-head: #0a0a0b;
+  --row-hover: #101012;
+  --row-selected: #131722;
+
+  --plot-1: #bd8a24;
+  --plot-2: #5488e8;
+  --chart-1: #e4e4e7;
+  --chart-2: #e0ae4a;
+  --chart-3: #6d9cf5;
+  --chart-4: #22c55e;
+  --chart-5: #f08c3c;
+
+  --sidebar: #0f0f11;
+  --sidebar-foreground: #e4e4e7;
+  --sidebar-primary: #e4e4e7;
+  --sidebar-primary-foreground: #0a0a0b;
+  --sidebar-accent: #18181b;
+  --sidebar-accent-foreground: #e4e4e7;
+  --sidebar-border: #1c1c1f;
+  --sidebar-ring: #6d9cf5;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    @apply bg-background text-foreground font-sans;
+    font-size: 13px;
+    letter-spacing: 0;
+  }
+  ::selection {
+    background: color-mix(in oklab, var(--primary) 22%, transparent);
+  }
+}
+
+@layer utilities {
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+  .font-mono {
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+  }
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: var(--faint) transparent;
+  }
+}
+
+/* Motion. Quick, and only when something really changed: a screen opened, a
+   number moved, a row left. Nothing lifts, bounces about or loops for show. */
+@keyframes ease-in-up {
+  from {
+    opacity: 0;
+    translate: 0 5px;
+  }
+}
+@keyframes swap-in {
+  from {
+    opacity: 0.2;
+    translate: 0 0.35em;
+  }
+}
+@keyframes ping-once {
+  from {
+    box-shadow: 0 0 0 0 color-mix(in oklab, currentColor 55%, transparent);
+  }
+  to {
+    box-shadow: 0 0 0 7px transparent;
+  }
+}
+@keyframes grow-up {
+  from {
+    scale: 1 0;
+  }
+}
+.grow-up {
+  transform-origin: bottom;
+  animation: grow-up 0.45s var(--ease-out-strong);
+}
+.page-in {
+  animation: ease-in-up 0.22s var(--ease-out-strong) backwards;
+}
+/* Rows of a short list arrive one after another. */
+.rows-in > * {
+  animation: ease-in-up 0.28s var(--ease-out-strong) backwards;
+}
+.rows-in > :nth-child(2) { animation-delay: 25ms; }
+.rows-in > :nth-child(3) { animation-delay: 50ms; }
+.rows-in > :nth-child(4) { animation-delay: 75ms; }
+.rows-in > :nth-child(5) { animation-delay: 100ms; }
+.rows-in > :nth-child(6) { animation-delay: 120ms; }
+.rows-in > :nth-child(7) { animation-delay: 140ms; }
+.rows-in > :nth-child(n + 8) { animation-delay: 160ms; }
+.swap-in {
+  animation: swap-in 0.26s var(--ease-out-strong);
+}
+.ping-once {
+  animation: ping-once 0.8s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *:not(.animate-spin, .animate-pulse),
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    transition-duration: 1ms !important;
+  }
+}

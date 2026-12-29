@@ -12,7 +12,11 @@ Unofficial TikTok web API client for Python, in the style of [instagrapi](https:
 
 Web API automation is fragile: TikTok can change endpoints, signatures, and rate limits at any time. This project is best suited to testing, research, and controlled automation of accounts you own. Where TikTok's [official APIs](https://developers.tiktok.com/) cover your use case, prefer them.
 
-**Contents:** [Installation](#installation) · [Quick Start](#quick-start) · [Logging In](#logging-in) · [Session Persistence](#session-persistence) · [Typical Tasks](#typical-tasks) · [Command Line](#command-line) · [API Reference](#api-reference) · [Errors](#error-handling) · [Configuration](#configuration) · [Async](#async-client) · [Plugins](#plugins) · [Status](#live-verification-status) · [Development](#development)
+**Contents:** [Installation](#installation) · [Quick Start](#quick-start) · [Logging In](#logging-in) · [Session Persistence](#session-persistence) · [Typical Tasks](#typical-tasks) · [Web App](#web-app) · [Command Line](#command-line) · [API Reference](#api-reference) · [Errors](#error-handling) · [Configuration](#configuration) · [Async](#async-client) · [Plugins](#plugins) · [Status](#live-verification-status) · [Development](#development)
+
+[![The creator report for @duolingo in the web app: typical views, breakouts, a chart of every post, and the covers of the posts that took off](docs/app-creator.webp)](#web-app)
+
+<p align="center"><em><code>tiktokrapi app</code>: creator reports and LIVE in your browser, with no login. <a href="#web-app">More about the web app</a></em></p>
 
 ## Features
 
@@ -38,6 +42,7 @@ Web API automation is fragile: TikTok can change endpoints, signatures, and rate
 * Composable `client.services` (`users`, `feeds`, `comments`, `interact`, `search`, `hashtags`, `music`, `direct`, `live`, `analytics`, `account`) backed by shared Sans-I/O `endpoints/`
 * Native `AsyncClient` powered directly by `curl_cffi.requests.AsyncSession`
 * Automatic `msToken` rotation, with one refresh and retry when a request is rejected
+* A local web app, `tiktokrapi app`, with creator reports and a LIVE view
 * A full `tiktokrapi` command-line tool (browse, save/batch download, actions, upload, DM, and `doctor`)
 
 ## Installation
@@ -422,12 +427,36 @@ What you send yourself, here or in the app, is left out unless you pass `include
 
 When the connection drops, it is reopened and the messages you missed are fetched. If it can't be restored after 10 tries in a row (`max_reconnects`), `MessagesDisconnected` is raised.
 
+## Web App
+
+```bash
+tiktokrapi app
+```
+
+This opens a page in your browser. It runs on your own computer, and nothing else has to be installed.
+
+* **Creators:** type a username to see how their latest 60 posts did. It shows the posts that took off, how people reacted, when the creator posts, and which times, lengths, sounds, and hashtags go with more views. You can put two creators side by side, or save a report as a picture.
+* **LIVE:** type a username to follow a LIVE, with viewers, chat, and gifts on one timeline.
+
+![The LIVE screen: viewers, chat, and gifts on one timeline, with the chat and top gifters below](docs/app-live.webp)
+
+*The LIVE screen, with example data.*
+
+How the numbers work:
+
+* **Typical views** are the median of the posts that are at least two days old.
+* **A breakout** is a post with at least three times the typical views.
+* **Better or worse** is only shown when a rank test says luck is an unlikely explanation. It describes what happened together, not what caused it.
+
+The app only reads public data. It never uses your login, and only this computer can open it. Pictures load straight from TikTok's servers. Use `--port 9000` to pick the port, or `--no-open` to keep the browser closed.
+
 ## Command Line
 
 Run `tiktokrapi` on its own to see every command.
 
 ```bash
 # Browse
+tiktokrapi app                              # creator reports and LIVE in your browser
 tiktokrapi user khaby.lame --posts 5        # a profile and its newest posts
 tiktokrapi video <link>                     # details of a post
 tiktokrapi comments <link> --replies        # comments with their first replies
@@ -916,6 +945,14 @@ Last checked against TikTok on **2026-12-29**.
 pip install -e ".[dev]"
 pytest tests/
 ruff check tiktokrapi/ tests/
+```
+
+The web app is a Next.js project in `web/`. Building it needs Node.js 20.9 or newer, and puts the result in `tiktokrapi/app/static/`, which is committed so that users don't need Node.js:
+
+```bash
+cd web
+npm install
+npm run build
 ```
 
 Issues and pull requests are welcome. When reporting a bug, include the method you called and the full exception, and remove any cookies, tokens, or account details first.

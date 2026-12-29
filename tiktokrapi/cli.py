@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import webbrowser
 from collections.abc import Callable, Iterable
 from dataclasses import asdict
 from datetime import datetime
@@ -59,6 +60,7 @@ from .types import (
 
 DEFAULT_SETTINGS = "settings.json"
 DEFAULT_QR_FILE = "tiktok_login_qr.png"
+DEFAULT_APP_PORT = 8420  # always the same address, so the browser keeps your recent creators
 
 ALL_CATEGORIES = "120"  # Explore's "All" category
 VISIBILITY_MAP: dict[str, int] = {"public": 0, "friends": 1, "private": 2}
@@ -66,6 +68,7 @@ VISIBILITY_MAP: dict[str, int] = {"public": 0, "friends": 1, "private": 2}
 # (command, arguments, summary) — drives both the overview and each command's own help.
 COMMANDS: dict[str, list[tuple[str, str, str]]] = {
     "Browse": [
+        ("app", "", "Open creator reports and LIVE in your browser"),
         ("user", "<name>", "Show a profile (add --posts 5 for recent posts)"),
         ("video", "<link>", "Show the details of a post"),
         ("comments", "<link>", "Read comments (add --replies for threads)"),
@@ -898,6 +901,27 @@ def _live_event_line(ui: UI, ev: Any) -> str:
         "resume": ui.dim("The LIVE is back."),
         "end": "The LIVE has ended.",
     }.get(ev.kind, "")
+
+
+def cmd_app(args: argparse.Namespace, ui: UI) -> None:
+    from .app import AppServer  # only this command needs a web server
+
+    wanted = DEFAULT_APP_PORT if args.port is None else args.port
+    try:
+        server = AppServer(wanted, proxy=args.proxy)
+    except (OSError, OverflowError) as exc:
+        if args.port is not None:
+            raise CLIError(f"Port {args.port} can't be used.", "Pick another one, or leave out --port.") from exc
+        server = AppServer(proxy=args.proxy)  # the usual port is taken, so use any free one
+    with server:
+        print(f"{ui.good('✓')} The app is running at {ui.accent(server.url)}")
+        print(ui.dim("  Only this computer can open it, and it never uses your login. Press Ctrl-C to stop."), flush=True)
+        if not args.no_open:
+            webbrowser.open(server.url)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:  # the normal way to stop it
+            print("\nStopped.")
 
 
 def cmd_live(args: argparse.Namespace, ui: UI) -> None:
@@ -1882,6 +1906,10 @@ def _build_parser() -> argparse.ArgumentParser:
         return p
 
     any_post = "post link, vm.tiktok.com short link, or post ID"
+
+    p = command("app", cmd_app)
+    p.add_argument("--port", type=int, metavar="n", help=f"address to use (default: {DEFAULT_APP_PORT}, or any free one)")
+    p.add_argument("--no-open", action="store_true", help="don't open the browser")
 
     p = command("user", cmd_user, json_out=True)
     p.add_argument("username", metavar="name", help="TikTok username, with or without @")
