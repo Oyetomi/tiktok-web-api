@@ -1,6 +1,7 @@
 """Synchronous and asynchronous user, profile, playlist, and notification services."""
 from __future__ import annotations
 
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from typing import Any
 
@@ -16,6 +17,8 @@ from ..settings import DeviceProfile
 from ..types import Collection, Playlist, User, Video
 from ..utils import extract_video_id
 from ._common import async_exec_spec, exec_spec, id_key, resolve_app_language, resolve_ua
+
+POSTS_BACKUP_S = 300.0  # how long to skip the usual post list after TikTok refused it
 
 
 class UserService:
@@ -38,6 +41,7 @@ class UserService:
             cache if cache is not None else TTLCache(maxsize=512, ttl=3600.0)
         )
         self.uid_cache: TTLCache[str, str] = TTLCache(maxsize=512, ttl=3600.0)
+        self._posts_backup_until = 0.0
 
     def resolve_sec_uid(self, user_or_sec_uid: str) -> str:
         s = user_or_sec_uid.strip().lstrip("@")
@@ -161,14 +165,19 @@ class UserService:
     ) -> tuple[list[Video], int, bool]:
         resolved = self.resolve_sec_uid(sec_uid)
         lang = resolve_app_language(self.http, self._get_device)
-        try:
-            data = exec_spec(
-                self.http,
-                ep_users.build_user_posts(resolved, count=count, cursor=cursor, app_language=lang),
-            )
-            return ep_users.parse_video_list_page(data)
-        except (exceptions.SignatureError, exceptions.RateLimited):
-            return self._creator_posts_fallback(resolved, count=count, cursor=cursor)
+        if time.monotonic() >= self._posts_backup_until:
+            try:
+                data = exec_spec(
+                    self.http,
+                    ep_users.build_user_posts(resolved, count=count, cursor=cursor, app_language=lang),
+                )
+                return ep_users.parse_video_list_page(data)
+            except (exceptions.SignatureError, exceptions.RateLimited):
+                pass
+        self._posts_backup_until = 0.0  # if the backup fails too, start over with the usual list
+        page = self._creator_posts_fallback(resolved, count=count, cursor=cursor)
+        self._posts_backup_until = time.monotonic() + POSTS_BACKUP_S
+        return page
 
     def iter_posts(
         self,
@@ -540,6 +549,7 @@ class AsyncUserService:
             cache if cache is not None else TTLCache(maxsize=512, ttl=3600.0)
         )
         self.uid_cache: TTLCache[str, str] = TTLCache(maxsize=512, ttl=3600.0)
+        self._posts_backup_until = 0.0
 
     async def resolve_sec_uid(self, user_or_sec_uid: str) -> str:
         s = user_or_sec_uid.strip().lstrip("@")
@@ -655,20 +665,25 @@ class AsyncUserService:
     ) -> tuple[list[Video], int, bool]:
         resolved = await self.resolve_sec_uid(sec_uid)
         lang = resolve_app_language(self.http, self._get_device)
-        try:
-            data = await async_exec_spec(
-                self.http,
-                ep_users.build_user_posts(resolved, count=count, cursor=cursor, app_language=lang),
-            )
-            return ep_users.parse_video_list_page(data)
-        except (exceptions.SignatureError, exceptions.RateLimited):
-            fb_data = await async_exec_spec(
-                self.http,
-                ep_users.build_user_posts_creator_fallback(
-                    resolved, count=count, cursor=cursor, app_language=lang
-                ),
-            )
-            return ep_users.parse_creator_fallback_page(fb_data)
+        if time.monotonic() >= self._posts_backup_until:
+            try:
+                data = await async_exec_spec(
+                    self.http,
+                    ep_users.build_user_posts(resolved, count=count, cursor=cursor, app_language=lang),
+                )
+                return ep_users.parse_video_list_page(data)
+            except (exceptions.SignatureError, exceptions.RateLimited):
+                pass
+        self._posts_backup_until = 0.0  # if the backup fails too, start over with the usual list
+        fb_data = await async_exec_spec(
+            self.http,
+            ep_users.build_user_posts_creator_fallback(
+                resolved, count=count, cursor=cursor, app_language=lang
+            ),
+        )
+        page = ep_users.parse_creator_fallback_page(fb_data)
+        self._posts_backup_until = time.monotonic() + POSTS_BACKUP_S
+        return page
 
     async def iter_posts(
         self,

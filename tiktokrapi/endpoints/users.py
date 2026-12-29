@@ -89,6 +89,9 @@ def build_user_posts(
     )
 
 
+CREATOR_PAGE_LIMIT = 15  # TikTok answers "invalid count parameter" for anything higher
+
+
 def build_user_posts_creator_fallback(
     sec_uid: str,
     *,
@@ -100,7 +103,7 @@ def build_user_posts_creator_fallback(
         path="/api/creator/item_list/",
         params={
             "secUid": sec_uid,
-            "count": count,
+            "count": min(count, CREATOR_PAGE_LIMIT),
             "cursor": cursor,
             "type": 1,
             "language": app_language.split("-")[0] or "en",
@@ -118,6 +121,10 @@ def parse_video_list_page(data: dict[str, Any]) -> tuple[list[Video], int, bool]
 
 
 def parse_creator_fallback_page(data: dict[str, Any]) -> tuple[list[Video], int, bool]:
+    code = int(data.get("statusCode") or data.get("status_code") or 0)
+    if code:  # without this, a refusal looks like an account with no posts
+        reason = data.get("statusMsg") or data.get("status_msg") or "no reason given"
+        raise exceptions.InvalidResponse(f"TikTok refused to list these posts: {reason} (code {code})")
     videos = extract_videos(data.get("itemList") or [])
     next_cursor = int(data.get("cursor") or 0)
     if not next_cursor and videos and videos[-1].create_time:
