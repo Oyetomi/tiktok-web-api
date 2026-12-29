@@ -11,21 +11,24 @@ Unofficial TikTok web API client for Python, in the style of [instagrapi](https:
 
 Web API automation is fragile: TikTok can change endpoints, signatures, and rate limits at any time. This project is best suited to testing, research, and controlled automation of accounts you own. Where TikTok's [official APIs](https://developers.tiktok.com/) cover your use case, prefer them.
 
-**Contents:** [Installation](#installation) · [Quick Start](#quick-start) · [Logging In](#logging-in) · [Session Persistence](#session-persistence) · [Typical Tasks](#typical-tasks) · [Command Line](#command-line) · [API Reference](#api-reference) · [Errors](#error-handling) · [Configuration](#configuration) · [Status](#live-verification-status) · [Development](#development)
+**Contents:** [Installation](#installation) · [Quick Start](#quick-start) · [Logging In](#logging-in) · [Session Persistence](#session-persistence) · [Typical Tasks](#typical-tasks) · [Command Line](#command-line) · [API Reference](#api-reference) · [Errors](#error-handling) · [Configuration](#configuration) · [Async](#async-client) · [Plugins](#plugins) · [Status](#live-verification-status) · [Development](#development)
 
 ## Features
 
 * Anonymous reads with no login or configuration
-* Login by QR code, password, email code, or an already logged-in Chrome/Brave session
+* Login by QR code, password, email code, `sessionid`, or an already logged-in Chrome/Brave session
 * Email 2FA through a callback or an IMAP inbox poller
 * One `settings.json` per account, holding cookies, device profile, and signing keys
 * Typed `User`, `Video`, `Comment`, and `Music` models
 * `iter_*` methods that handle pagination for you
 * Accepts `@username`, `#hashtag`, full video URLs, and `vm.tiktok.com` short links
-* MP4 and MP3 downloads
+* Video, sound, and photo-carousel downloads
+* Subtitles and plain-text transcripts
 * Video upload with visibility, scheduling, and comment/duet/stitch controls
 * Likes, follows, favorites, comments, and direct messages
 * Per-client proxy, locale, device profile, and request pacing
+* Proxy pools, rate-limit retries, pluggable session storage, and request plugins
+* `AsyncClient` for asyncio applications
 * Automatic `msToken` rotation, with one refresh and retry when a request is rejected
 * A `tiktokrapi` command-line tool
 
@@ -40,7 +43,7 @@ pip install -e .
 ```
 
 > [!IMPORTANT]
-> **The signer implementations are not included in this repository.** Without them, creating a `Client` raises `SignerError: signer did not start`. Supply the two modules below before using the library.
+> **The signer implementations are not included in this repository.** Without them, creating a `Client` raises `SignerError: signer did not start`. Supply the two modules below, or pass your own signer object with `Client(signer=...)`.
 
 | File in `tiktokrapi/signer/` | Format | Must export |
 |---|---|---|
@@ -124,6 +127,17 @@ poller = IMAPOTPPoller(email="you@gmail.com", password="your-app-password")
 cl.login_email_code("you@gmail.com", otp_poller=poller)
 ```
 
+### Session ID
+
+If you already have a `sessionid` cookie from tiktok.com:
+
+```python
+cl = Client()
+cl.login_by_sessionid("your-sessionid")
+```
+
+This checks the session and raises `AuthError` if TikTok refuses it.
+
 ### Existing browser session
 
 Start Chrome or Brave with remote debugging, then log into TikTok in that window:
@@ -171,6 +185,22 @@ for video in cl.iter_user_posts("@khaby.lame", amount=5):
 ```
 
 `video_download()` also accepts full URLs and short links. For the sound on its own, use `cl.music_download(video.music.id, folder="downloads")`.
+
+### Download a photo carousel
+
+```python
+paths = cl.photo_download("https://www.tiktok.com/@user/photo/1234567890", folder="downloads", include_audio=True)
+```
+
+Slides are saved in order inside a folder named after the post ID. `video.is_photo` tells you whether a post is a carousel.
+
+### Get a transcript
+
+```python
+text = cl.video_transcript("https://www.tiktok.com/@user/video/1234567890", language="eng")
+```
+
+This uses TikTok's own subtitles and raises `NotFound` if the video has none. If the requested language is missing, the first available one is used. For timestamps, `video_subtitles()` returns `(language, webvtt_text)`.
 
 ### Search videos and users
 
@@ -251,6 +281,8 @@ tiktokrapi user khaby.lame --posts 5        # profile and latest posts
 tiktokrapi search "street food" --count 10  # search videos
 tiktokrapi search khaby --users             # search accounts
 tiktokrapi download <id-or-url> --out .     # save an MP4
+tiktokrapi photo <id-or-url> --audio        # save carousel slides and sound
+tiktokrapi transcript <id-or-url>           # print a transcript (--vtt for timestamps)
 tiktokrapi music <music-id> --out .         # save an MP3
 ```
 
@@ -273,6 +305,7 @@ Unless noted, list methods return `(items, next_cursor, has_more)`. Pass `next_c
 | `login_qr()` | QR login; waits until the scan is confirmed |
 | `start_qr_login()` | Get a QR challenge to display yourself |
 | `login_email_code(email)` | Passwordless login with an emailed code |
+| `login_by_sessionid(sessionid)` | Log in with an existing `sessionid` cookie |
 | `me()` | Your own profile as a `User` |
 | `account_info()` | Raw account details |
 | `account_settings()` | Raw account settings |
@@ -288,11 +321,12 @@ Constructors: `Client()`, `Client.from_settings(path)`, `Client.from_session(pat
 <details>
 <summary><b>Users</b></summary>
 
-Methods that take `sec_uid` also accept `@username`, except `user_detail()`, which has a separate `unique_id` argument.
+Methods that take `sec_uid` also accept `@username`, except for `user_detail()`, which has a separate `unique_id` argument.
 
 | Method | Description |
 |---|---|
 | `user_detail(unique_id=..., sec_uid=...)` | Profile as a `User`; pass either argument |
+| `user_info_by_username(username)` | Alias for `user_detail(unique_id=...)` |
 | `user_id_from_username(username)` | Numeric user ID |
 | `user_sec_uid(username)` | `sec_uid`, cached per client |
 | `user_posts(sec_uid)` / `iter_user_posts(sec_uid)` | Posted videos |
@@ -300,6 +334,7 @@ Methods that take `sec_uid` also accept `@username`, except `user_detail()`, whi
 | `user_liked(sec_uid)` | Liked videos, if public or your own |
 | `user_saved()` | Your saved videos |
 | `user_playlists(sec_uid)` | Raw playlist data |
+| `user_stories(user_id_or_username)` | Raw active stories |
 | `user_followers(sec_uid)` / `user_following(sec_uid)` | Returns `(users, min_cursor, max_cursor, has_more)` |
 
 </details>
@@ -311,6 +346,10 @@ Methods that take `sec_uid` also accept `@username`, except `user_detail()`, whi
 |---|---|
 | `video_info(id_or_url)` | Full metadata as a `Video` |
 | `video_download(id_or_url, folder)` | Save the MP4 and return its path |
+| `video_download_by_url(url, folder)` | Alias for `video_download()` |
+| `photo_download(id_or_url, folder)` | Save carousel slides and return their paths |
+| `video_subtitles(id_or_url)` | `(language, webvtt_text)` |
+| `video_transcript(id_or_url)` | Plain-text transcript |
 | `resolve_video_id(id_or_url)` | Numeric ID from a URL or short link |
 | `fyp()` | For You feed, as a list of videos |
 | `following_feed()` | Following feed, as a list of videos (*login*) |
@@ -347,6 +386,7 @@ Methods that take `sec_uid` also accept `@username`, except `user_detail()`, whi
 | `comments(video_id)` / `iter_comments(video_id)` | Comments on a video |
 | `comment_replies(video_id, comment_id)` | Replies to a comment |
 | `comment(video_id, text)` | Post a comment |
+| `comment_reply(video_id, comment_id, text)` | Reply to a comment |
 | `comment_delete(cid=..., aweme_id=...)` | Delete a comment |
 | `comment_like(cid=..., aweme_id=...)` / `comment_unlike(cid=..., aweme_id=...)` | Like or unlike a comment |
 
@@ -394,9 +434,9 @@ except TikTokError as e:
 | Exception | Raised when |
 |---|---|
 | `AuthError` | The session is missing, expired, or refused (HTTP 401/403) |
-| `RateLimited` | TikTok returned HTTP 429 |
+| `RateLimited` | TikTok returned HTTP 429 and any retries ran out |
 | `SignatureError` | The response was still empty after a token refresh and retry |
-| `NotFound` | The user, video, sound, or hashtag does not exist |
+| `NotFound` | The user, video, sound, or hashtag does not exist, or a video has no subtitles |
 | `InvalidResponse` | The response was malformed or missing expected data |
 | `CaptchaRequired` | TikTok asked for a CAPTCHA during login |
 | `LoginError` | Login failed; see the subclasses `WrongCredentials`, `LoginRateLimited`, `AccountLocked`, and `OTPError` |
@@ -420,12 +460,86 @@ cl.set_locale("en-GB", region="GB", tz_name="Europe/London")
 
 There is no delay by default. Set `delay_range` for anything beyond a few requests.
 
+### Retries and proxy pools
+
+```python
+from tiktokrapi import Client, ProxyPool
+
+cl = Client(
+    proxy_pool=ProxyPool(["http://proxy1:8080", "http://proxy2:8080"]),
+    max_retries=3,       # retries after HTTP 429; default 0
+    backoff_base=1.0,    # waits 1s, 2s, 4s
+)
+```
+
+By default the pool moves to the next proxy when a request is rate-limited and retried, or when TikTok rejects a token. Use `strategy="round_robin"` to switch on every request. Connection failures raise an error and do not switch proxies.
+
+### Session stores
+
+A store loads the session at startup and saves it when tokens change. `FileSessionStore` and `MemorySessionStore` are built in:
+
+```python
+from tiktokrapi import Client, FileSessionStore
+
+cl = Client(store=FileSessionStore("settings.json"))
+```
+
+To use Redis, a database, or anything else, pass an object with `load()`, which returns `ClientSettings` or `None`, and `save(settings)`.
+
+## Async Client
+
+`AsyncClient` has the same methods as `Client`. Await normal methods and use `async for` with the `iter_*` methods:
+
+```python
+import asyncio
+
+from tiktokrapi import AsyncClient
+
+
+async def main():
+    async with AsyncClient(delay_range=(1.0, 2.5)) as cl:
+        user = await cl.user_detail(unique_id="khaby.lame")
+        async for video in cl.iter_user_posts(user.sec_uid, amount=10):
+            print(video.url)
+
+
+asyncio.run(main())
+```
+
+It runs the regular client in worker threads, so calls do not block the event loop. Creating the client does block briefly, while the signer starts and the session warms up.
+
+## Plugins
+
+A plugin can inspect or change requests. Override only the hooks you need:
+
+```python
+import time
+
+from tiktokrapi import Client, Plugin
+
+
+class Timing(Plugin):
+    def before_request(self, ctx):
+        ctx.extra["start"] = time.monotonic()
+
+    def after_response(self, ctx, response):
+        elapsed = time.monotonic() - ctx.extra["start"]
+        print(ctx.method, ctx.path, response.status_code, f"{elapsed:.2f}s")
+
+
+cl = Client(plugins=[Timing()])
+```
+
+The available hooks are `on_attach`, `on_detach`, `before_request`, `after_response`, and `on_error`. Request hooks run once per attempt, so a retried call triggers them again. Use `cl.use(plugin)` and `cl.detach(plugin)` to add or remove plugins later. Hooks cover signed API calls, not file downloads or direct messages.
+
 ## How It Works
 
 ```
 tiktokrapi/
 ├── __init__.py      Client: combines the mixins and manages setup
 ├── http.py          curl_cffi session, token rotation, retry, pacing
+├── async_client.py  AsyncClient wrapper
+├── plugins.py       Plugin, ProxyPool, and session stores
 ├── settings.py      DeviceProfile and ClientSettings
 ├── types.py         Pydantic models
 ├── extractors.py    Raw JSON to models
@@ -446,14 +560,15 @@ Last checked against TikTok on **2026-12-29**.
 | Area | Verified live |
 |---|---|
 | Session | `login_qr`, settings save and load, `account_info`, `account_settings`, `notifications` |
-| Users | `user_detail`, `user_posts`, `user_reposts`, `user_liked`, `user_playlists`, `user_followers`, `user_following` |
-| Videos | `fyp`, `related`, `video_info`, `video_download` |
+| Users | `user_detail`, `user_posts`, `user_reposts`, `user_liked`, `user_playlists`, `user_followers`, `user_following`, `user_stories` |
+| Videos | `fyp`, `related`, `video_info`, `video_download`, `photo_download`, `video_subtitles`, `video_transcript` |
 | Discovery | `search`, `search_videos`, `search_users`, `search_users_typed`, `hashtag_detail`, `hashtag_videos`, `music_detail`, `music_videos`, `music_download` |
 | Comments | `comments`, `comment_replies`, `comment`, `comment_like`, `comment_unlike`, `comment_delete` |
 | Actions | `like`, `unlike`, `follow`, `unfollow`, `favorite`, `unfavorite`, `upload`, `delete_video` |
 | Messages | `direct_inbox` |
+| Client | `AsyncClient` reads and iterators, plugins, `FileSessionStore` |
 
-**Not yet confirmed end to end:** password login (TikTok's login gateway accepts the request, but a full login is unconfirmed), `login_email_code`, `direct_send`, `direct_messages`, `direct_relations`, `visibility`, `user_saved`, `following_feed`, and `preload`.
+**Not yet confirmed end to end:** password login (TikTok's login gateway accepts the request, but a full login is unconfirmed), `login_email_code`, `login_by_sessionid`, `comment_reply`, `direct_send`, `direct_messages`, `direct_relations`, `visibility`, `user_saved`, `following_feed`, `preload`, and `ProxyPool` (unit-tested only).
 
 ## Development
 
