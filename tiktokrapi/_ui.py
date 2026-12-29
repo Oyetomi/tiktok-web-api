@@ -305,7 +305,7 @@ class UI:
         top = max((size or 0 for _, size, _ in items), default=0) or 1
         room = max(8, min(36, self.width - names - values - 2 * GUTTER))
         for label, size, value in items:
-            bar = "█" * max(1, round((size or 0) / top * room)) if size else ""
+            bar = "━" * max(1, round((size or 0) / top * room)) if size else ""
             lead = f"{label}{' ' * (names - cell_width(label) + GUTTER)}{' ' * (values - cell_width(value))}"
             print(f"{lead}{self.dim(value) if size is None else value}  {self.accent(bar) if bar else ''}".rstrip())
 

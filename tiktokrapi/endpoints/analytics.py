@@ -19,7 +19,9 @@ from . import RequestSpec
 # Days covered -> TikTok's code for the same period in breakdown requests.
 PERIODS = {7: 1, 28: 2, 60: 3, 365: 4}
 
+NOT_RETURNED = -1  # ours, for a figure that TikTok left out of its reply
 UNAVAILABLE = {
+    NOT_RETURNED: "not_returned",
     1: "not_available",
     2: "not_ready",
     3: "not_enough_followers",
@@ -78,8 +80,15 @@ def build_account_analytics(days: int = 7) -> RequestSpec:
     if days not in PERIODS:
         raise ValueError(f"days must be one of {', '.join(map(str, PERIODS))}")
     return build_insights([
-        *({"insigh_type": key, "days": days, "end_days": 1} for key in ACCOUNT_SERIES.values()),
-        *({"insigh_type": key, "range": PERIODS[days]} for key in (*ACCOUNT_SHARES.values(), "follower_num")),
+        *(
+            {"insigh_type": key, "days": days, "end_days": 1}
+            for key in (*ACCOUNT_SERIES.values(), "vv_traffic_source")  # answered as video_page_percent
+        ),
+        *(
+            {"insigh_type": key, "range": PERIODS[days]}
+            for key in (*ACCOUNT_SHARES.values(), "follower_num")
+            if key != "video_page_percent"
+        ),
     ])
 
 
@@ -93,7 +102,7 @@ def _entry(data: dict[str, Any], key: str) -> dict[str, Any]:
     entry = data.get(key)
     if isinstance(entry, dict) and isinstance(entry.get("value"), dict):
         entry = entry["value"]
-    return entry if isinstance(entry, dict) else {"status": 1}
+    return entry if isinstance(entry, dict) else {"status": NOT_RETURNED}
 
 
 def _reason(entry: dict[str, Any]) -> str | None:

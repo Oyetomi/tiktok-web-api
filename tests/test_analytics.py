@@ -110,7 +110,15 @@ def test_account_request_asks_for_the_period_both_ways():
     asked = json.loads(spec.params["type_requests"])
     assert spec.path == "/aweme/v2/data/insight/"
     assert {"insigh_type": "vv_history", "days": 28, "end_days": 1} in asked
-    assert {"insigh_type": "video_page_percent", "range": 2} in asked
+    assert {"insigh_type": "follower_gender_percent", "range": 2} in asked
+
+
+def test_traffic_sources_are_asked_for_by_another_name_than_the_answer():
+    asked = json.loads(ep.build_account_analytics(28).params["type_requests"])
+    assert {"insigh_type": "vv_traffic_source", "days": 28, "end_days": 1} in asked
+    assert "video_page_percent" not in {r["insigh_type"] for r in asked}
+    a = ep.parse_account_analytics(account_reply(), days=7, now=NOW)
+    assert [(s.name, s.share) for s in a.traffic_sources] == [("For You", 0.75), ("Search", 0.25)]
 
 
 @pytest.mark.parametrize("days", [0, 1, 30, 400])
@@ -140,7 +148,7 @@ def test_missing_figures_say_why():
     assert a.unavailable == {
         "follower_genders": "not_enough_followers",
         "follower_ages": "not_ready",
-        "follower_countries": "not_available",
+        "follower_countries": "not_returned",
     }
     assert ep.parse_account_analytics({}, days=7, now=NOW).views.points == []
 
@@ -258,7 +266,7 @@ def test_account_screen(capsys):
     lines = out.splitlines()
     assert lines[0] == "Your analytics  last 7 days"
     assert lines[2].split() == ["100", "0", "7", "0", "0", "106"]
-    longest = max(lines, key=lambda ln: ln.count("█"))
+    longest = max(lines, key=lambda ln: ln.count("━"))
     assert longest.startswith(("27 Dec", "For You"))
     assert "28 Dec  not ready yet" in out
     assert "Follower gender" in out and "needs more followers" in out
