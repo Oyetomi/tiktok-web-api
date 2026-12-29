@@ -68,11 +68,27 @@ def build_delete_video(video_id: str) -> RequestSpec:
     )
 
 
+# This library: 0=public, 1=friends, 2=private. TikTok numbers these differently in each request.
+_POST_VISIBILITY = {0: 0, 1: 2, 2: 1}  # publishing a post
+_MODIFY_VISIBILITY = {0: 1, 1: 3, 2: 2}  # changing a published post
+
+
+def _translate_visibility(visibility: int, numbers: dict[int, int]) -> int:
+    if visibility not in numbers:
+        raise ValueError(f"visibility must be 0 (public), 1 (friends), or 2 (private), not {visibility!r}")
+    return numbers[visibility]
+
+
+def post_visibility(visibility: int) -> int:
+    """The number TikTok expects for `visibility` when publishing a post."""
+    return _translate_visibility(visibility, _POST_VISIBILITY)
+
+
 def build_modify_visibility(video_id: str, *, visibility: int) -> RequestSpec:
     return RequestSpec(
         path="/api/aweme/modify/visibility/",
         method="POST",
-        params={"aweme_id": video_id, "type": visibility},
+        params={"aweme_id": video_id, "type": _translate_visibility(visibility, _MODIFY_VISIBILITY)},
         from_page="profile",
     )
 

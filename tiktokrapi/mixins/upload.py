@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .. import config
+from ..endpoints.interact import post_visibility
 from ..exceptions import TikTokError, UploadError
 from ._base import _ClientMixinBase
 
@@ -184,6 +185,10 @@ class UploadMixin(_ClientMixinBase):
             raise UploadError(f"video file is empty: {path}")
         if len(caption) > 2200:
             raise UploadError("caption max 2200 chars")
+        try:
+            post_visibility(visibility)
+        except ValueError as exc:
+            raise UploadError(str(exc)) from None
         if schedule_time and (schedule_time > 864_000 or schedule_time < 900):
             raise UploadError("schedule_time must be 900-864000 (15min-10days)")
         if schedule_time and visibility == 2:
@@ -421,7 +426,7 @@ class UploadMixin(_ClientMixinBase):
                     "anchors": [],
                     "vedit_common_info": {"draft": "", "video_id": video_id},
                     "privacy_setting_info": {
-                        "visibility_type": visibility,
+                        "visibility_type": post_visibility(visibility),
                         "allow_duet": allow_duet,
                         "allow_stitch": allow_stitch,
                         "allow_comment": allow_comment,
