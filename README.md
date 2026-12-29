@@ -315,7 +315,7 @@ tiktokrapi search "street food" --count 20  # find videos (--users, --live, or -
 tiktokrapi hashtag streetfood               # videos for a hashtag
 tiktokrapi fyp                              # the For You feed
 tiktokrapi explore --category Comedy        # Explore feed (--categories lists all 21)
-tiktokrapi live @gbnews                     # LIVE status and stream link (--search finds streams)
+tiktokrapi live @gbnews                     # LIVE status and stream link (--search needs a login)
 tiktokrapi live --watch @gbnews             # chat, gifts, and likes as they happen, until Ctrl-C
 tiktokrapi playlist @zachking               # list a user's playlists (or pass a playlist ID for videos)
 tiktokrapi followers khaby.lame --count 20  # also: following, liked, reposts, saved, following-feed, related
@@ -339,7 +339,7 @@ tiktokrapi dm send <conv_id> "Hi" --short-id 12345
 tiktokrapi login                            # choose how to log in (qr, password, email, session, cdp)
 tiktokrapi me                               # your profile
 tiktokrapi inbox                            # recent direct messages
-tiktokrapi notifications                    # recent account notifications
+tiktokrapi notifications                    # likes, comments, and new followers (--counts for unread totals)
 tiktokrapi doctor --online                  # check Node.js, signer health, and session validity
 ```
 
@@ -385,8 +385,8 @@ Unless noted, list methods return `(items, next_cursor, has_more)`. Pass `next_c
 | `account_info()` | Raw account details |
 | `account_settings()` | Raw account settings |
 | `is_session_valid()` | Whether TikTok still accepts the session |
-| `notifications()` | Raw notifications |
-| `notification_counts()` | Raw unread counts per group |
+| `notifications()` | Raw recent likes, comments, and new followers; reading them clears their unread counts |
+| `notification_counts()` | Raw unread counts per group; does not mark anything as read |
 | `dump_settings(path)` / `load_settings(path)` | Save or load the full client state |
 | `get_settings()` / `set_settings(settings)` | The same, as a dictionary |
 | `dump_session(path)` / `load_session(path)` | Save or load cookies only |
@@ -472,7 +472,7 @@ Methods that take `sec_uid` also accept `@username`, except for `user_detail()`,
 | `live_rooms_info(room_ids)` | The same for several rooms, as a dictionary keyed by room ID |
 | `live_check_alive(room_ids)` | Whether each room is LIVE, as a dictionary |
 | `live_gift_list(room_id)` | Gifts available in a room |
-| `search_live(keyword)` / `iter_search_live(keyword)` | Search active streams |
+| `search_live(keyword)` / `iter_search_live(keyword)` | Search active streams (*login*) |
 | `stream_live_events(room_id_or_username)` | Real-time events over WebSocket |
 | `iter_live_events(room_id)` | The same events by polling; stops after `max_polls` (default 10) |
 | `live_poll_messages(room_id)` | A single poll, as a `WebcastFetchResult` |
@@ -758,4 +758,4 @@ This project is not affiliated with, endorsed by, or sponsored by TikTok or Byte
 
 ## License
 
-Distributed under the MIT License.
+Distributed under the [MIT License](LICENSE).

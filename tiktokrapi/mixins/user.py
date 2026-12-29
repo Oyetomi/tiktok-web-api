@@ -514,9 +514,9 @@ class UserMixin(_ClientMixinBase):
     def notifications(
         self,
         *,
-        group_list: str = '[{"count":20,"is_mark_read":0,"group":599,"max_time":0,"min_time":0}]',
+        group_list: str = ep_users.ACTIVITY_NOTICES,
     ) -> dict[str, Any]:
-        """Fetch logged-in account notifications via /api/notice/multi/."""
+        """Fetch recent likes, comments, and new followers. This clears their unread counts."""
         return exec_spec(self.http, ep_users.build_notifications(group_list=group_list))
 
     def notification_counts(self, *, source: int = 1) -> dict[str, Any]:

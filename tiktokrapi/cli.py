@@ -90,7 +90,7 @@ COMMANDS: dict[str, list[tuple[str, str, str]]] = {
         ("login", "[method]", "Log in and save the session"),
         ("me", "", "Show your profile"),
         ("inbox", "", "Read recent direct messages"),
-        ("notifications", "", "Show recent account notifications"),
+        ("notifications", "", "Show recent likes, comments, and new followers"),
         ("doctor", "", "Check Node.js, signer health, and session file"),
     ],
 }
@@ -1005,6 +1005,8 @@ def cmd_following_feed(args: argparse.Namespace, ui: UI) -> None:
                  empty="No videos returned from the Following feed.")
 
 
+# TikTok reports about 150 overlapping groups; these are the ones with a clear meaning.
+NOTICE_GROUPS = {3: "Likes", 2: "Comments", 7: "New followers", 6: "Mentions", 1: "From TikTok"}
 NOTICE_LABELS = {"digg": "Like", "comment": "Comment", "follow": "New follower", "at": "Mention"}
 
 
@@ -1017,13 +1019,13 @@ def _describe_notice(notice: dict[str, Any]) -> tuple[str, str, str]:
         nested = block.get("comment")
         comment: dict[str, Any] = nested if isinstance(nested, dict) else {}
         user = block.get("from_user") or block.get("user_info") or comment.get("user") or {}
-        others = len(user) - 1 if isinstance(user, list) else 0
+        others = max(len(user), block.get("merge_count") or 0) - 1 if isinstance(user, list) else 0
         user = user[0] if isinstance(user, list) and user else user
         handle, name = (clean(user.get(k)) for k in ("unique_id", "nickname")) if isinstance(user, dict) else ("", "")
         who = f"@{handle}" if handle else name
         if who and others > 0:
             who += f" and {plural(others, 'other')}"
-        return label, who, clean(comment.get("text"))
+        return label, who, clean(comment.get("text") or (block.get("aweme") or {}).get("desc"))
     return "Other", "", ""
 
 
@@ -1036,10 +1038,8 @@ def cmd_notifications(args: argparse.Namespace, ui: UI) -> None:
         _json(data)
         return
     if args.counts:
-        unread = [
-            (f"Group {e.get('group')}", f"{e['count']} unread") for e in (data.get("notice_count") or [])
-            if isinstance(e, dict) and e.get("count")
-        ]
+        counts = {e.get("group"): e.get("count") for e in (data.get("notice_count") or []) if isinstance(e, dict)}
+        unread = [(name, str(counts[group])) for group, name in NOTICE_GROUPS.items() if counts.get(group)]
         ui.heading("Unread notifications")
         if unread:
             ui.fields(unread)
@@ -1695,7 +1695,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p = command("inbox", cmd_inbox, json_out=True)
     p.add_argument("--limit", type=int, metavar="n", default=20, help="how many messages to load (default: 20)")
     p = command("notifications", cmd_notifications, json_out=True)
-    p.add_argument("--counts", action="store_true", help="show unread notification counts per group")
+    p.add_argument("--counts", action="store_true", help="show unread counts without marking anything as read")
     p = command("doctor", cmd_doctor, json_out=True)
     p.add_argument("--online", action="store_true", help="also verify the saved session live against TikTok")
 

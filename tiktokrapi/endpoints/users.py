@@ -21,9 +21,12 @@ def build_account_settings() -> RequestSpec:
     )
 
 
-def build_notifications(
-    group_list: str = '[{"count":20,"is_mark_read":0,"group":599,"max_time":0,"min_time":0}]',
-) -> RequestSpec:
+# Group 500 holds likes, comments, and new followers together. Reading a group clears its unread
+# count, whatever `is_mark_read` says.
+ACTIVITY_NOTICES = '[{"count":20,"is_mark_read":0,"group":500,"max_time":0,"min_time":0}]'
+
+
+def build_notifications(group_list: str = ACTIVITY_NOTICES) -> RequestSpec:
     return RequestSpec(
         path="/api/notice/multi/",
         params={"group_list": group_list},

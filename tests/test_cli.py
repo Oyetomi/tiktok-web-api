@@ -13,6 +13,7 @@ from curl_cffi import CurlError
 
 from tiktokrapi import _ui, cli, exceptions
 from tiktokrapi._ui import UI
+from tiktokrapi.endpoints.users import build_notifications
 from tiktokrapi.im_proto import (
     ConversationCoreInfo,
     ConversationInfo,
@@ -604,19 +605,25 @@ def test_explore_categories_show_names_and_ids_only(run, monkeypatch):
 
 def test_notifications_say_what_happened(run, monkeypatch):
     notices = [
-        {"type": 41, "digg": {"from_user": [{"unique_id": "ada"}, {"unique_id": "bob"}, {"unique_id": "cy"}]}},
+        {"type": 41, "digg": {"from_user": [{"unique_id": "ada"}, {"unique_id": "bob"}], "merge_count": 3,
+                              "comment": {"cid": None, "text": ""}, "aweme": {"desc": "My video"}}},
         {"type": 31, "comment": {"comment": {"text": "So\x1b good", "user": {"nickname": "Dee"}}}},
         {"type": 33, "follow": {"from_user": {"unique_id": "eve"}}},
         {"type": 999, "nid": "5"},
     ]
-    data = {"notice_lists": [{"notice_list": notices}], "notice_count": [{"group": 2, "count": 4}, {"group": 3, "count": 0}]}
+    data = {"notice_lists": [{"notice_list": notices}], "notice_count": [{"group": 2, "count": 4}, {"group": 3, "count": 0}, {"group": 540, "count": 9}]}
     monkeypatch.setattr(FakeClient, "notifications", lambda self: data, raising=False)
     monkeypatch.setattr(FakeClient, "notification_counts", lambda self: data, raising=False)
     _, out, _ = run("notifications")
     lines = [" ".join(ln.split()) for ln in out.splitlines()[2:]]
-    assert lines == ["– Like @ada and 2 others", "– Comment Dee · So good", "– New follower @eve", "– Other"]
+    assert lines == ["– Like @ada and 2 others · My video", "– Comment Dee · So good", "– New follower @eve", "– Other"]
     _, out, _ = run("notifications", "--counts")
-    assert "Group 2 4 unread" in " ".join(out.split()) and "Group 3" not in out
+    assert out.split() == ["Unread", "notifications", "Comments", "4"]
+
+
+def test_notifications_ask_for_the_activity_group():
+    spec = build_notifications()
+    assert [g["group"] for g in json.loads(spec.params["group_list"])] == [500]
 
 
 def test_dm_list_shows_the_ids_other_commands_need(run, monkeypatch):

@@ -20,6 +20,7 @@ from . import config, exceptions
 from .async_http import AsyncHttpClient
 from .auth.cdp import harvest_cdp_settings
 from .auth.ticketguard import TicketGuard
+from .endpoints import users as ep_users
 from .im_proto import IMResponse
 from .plugins import (
     FileSessionStore,
@@ -631,7 +632,7 @@ class AsyncClient:
     async def notifications(
         self,
         *,
-        group_list: str = '[{"count":20,"is_mark_read":0,"group":599,"max_time":0,"min_time":0}]',
+        group_list: str = ep_users.ACTIVITY_NOTICES,
     ) -> dict[str, Any]:
         if self._sync_adapter is not None:
             return await self._call_adapter("notifications", group_list=group_list)

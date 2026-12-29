@@ -128,7 +128,7 @@ class UserService:
     def notifications(
         self,
         *,
-        group_list: str = '[{"count":20,"is_mark_read":0,"group":599,"max_time":0,"min_time":0}]',
+        group_list: str = ep_users.ACTIVITY_NOTICES,
     ) -> dict[str, Any]:
         return self.http.execute(ep_users.build_notifications(group_list=group_list))
 
