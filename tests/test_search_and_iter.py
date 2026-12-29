@@ -105,3 +105,41 @@ def test_extract_user_builds_stats_from_search_flat_counts():
     assert u.stats is not None
     assert u.stats.follower_count == 500
     assert u.stats.heart_count == 12000
+
+
+def test_user_posts_falls_back_to_creator_item_list():
+    from types import SimpleNamespace
+
+    from tiktokrapi.exceptions import SignatureError
+
+    calls = []
+
+    class _FakeHttp:
+        def request(self, path, *, params=None, from_page="user", **_):
+            calls.append((path, params))
+            if path == "/api/post/item_list/":
+                raise SignatureError("200 empty")
+            return {
+                "statusCode": 0,
+                "hasMorePrevious": True,
+                "itemList": [
+                    {
+                        "id": "7721813467463978271",
+                        "desc": "fallback video",
+                        "createTime": 1797874809,
+                        "author": {"id": "1", "uniqueId": "khaby.lame", "nickname": "Khaby", "secUid": "MS4wLjABAAAA_X"},
+                    }
+                ],
+            }
+
+    class _Client(UserMixin):
+        http = _FakeHttp()
+        device = SimpleNamespace(app_language="en-US")
+
+    c = _Client()
+    vids, cursor, has_more = c.user_posts("MS4wLjABAAAA_X", count=5)
+    assert [p for p, _ in calls] == ["/api/post/item_list/", "/api/creator/item_list/"]
+    assert len(vids) == 1
+    assert vids[0].id == "7721813467463978271"
+    assert cursor == 1797874809 * 1000
+    assert has_more is True

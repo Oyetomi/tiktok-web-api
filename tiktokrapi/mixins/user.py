@@ -65,6 +65,29 @@ class UserMixin:
             raise exceptions.NotFound(str(msg))
         return extract_user(user_info)
 
+    def _user_posts_creator_fallback(
+        self,
+        resolved_sec_uid: str,
+        *,
+        count: int,
+        cursor: int,
+    ) -> tuple[list[Video], int, bool]:
+        """Fallback post list via `/api/creator/item_list/` (cursor is epoch ms)."""
+        params = {
+            "secUid": resolved_sec_uid,
+            "count": count,
+            "cursor": cursor,
+            "type": 1,
+            "language": self.device.app_language.split("-")[0] or "en",
+        }
+        data = self.http.request("/api/creator/item_list/", params=params, from_page="user")
+        videos = extract_videos(data.get("itemList") or [])
+        next_cursor = int(data.get("cursor") or 0)
+        if not next_cursor and videos and videos[-1].create_time:
+            next_cursor = videos[-1].create_time * 1000
+        has_more = bool(data.get("hasMore") or data.get("hasMorePrevious", False))
+        return videos, next_cursor, has_more
+
     def user_posts(
         self,
         sec_uid: str,
@@ -72,7 +95,11 @@ class UserMixin:
         count: int = 16,
         cursor: int = 0,
     ) -> tuple[list[Video], int, bool]:
-        """List a user's videos (accepts `sec_uid` or `@username`). Returns (videos, next_cursor, has_more)."""
+        """List a user's videos (accepts `sec_uid` or `@username`). Returns (videos, next_cursor, has_more).
+
+        Automatically falls back to `/api/creator/item_list/` if `/api/post/item_list/`
+        is soft-throttled (`SignatureError` / `RateLimited`).
+        """
         resolved = self._resolve_sec_uid(sec_uid)
         params = {
             "secUid": resolved,
@@ -84,7 +111,10 @@ class UserMixin:
             "post_item_list_request_type": 0,
             "video_encoding": "dash",
         }
-        data = self.http.request("/api/post/item_list/", params=params, from_page="user")
+        try:
+            data = self.http.request("/api/post/item_list/", params=params, from_page="user")
+        except (exceptions.SignatureError, exceptions.RateLimited):
+            return self._user_posts_creator_fallback(resolved, count=count, cursor=cursor)
         return (
             extract_videos(data.get("itemList", [])),
             int(data.get("cursor", 0)),

@@ -46,6 +46,9 @@ def test_video_with_author_inline():
     assert v.stats.digg_count == 1000
     assert len(v.hashtags) == 1
     assert v.hashtags[0].name == "fyp"
+    assert v.url == "https://www.tiktok.com/@test/video/7636446646129216799"
+    assert v.author.url == "https://www.tiktok.com/@test"
+    assert v.created_at is not None and v.created_at.year == 2026
 
 
 def test_comment_with_user():

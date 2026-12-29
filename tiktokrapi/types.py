@@ -1,6 +1,7 @@
 """Pydantic models for TikTok web API objects."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -35,6 +36,10 @@ class User(_Base):
     is_under_age_18: bool = Field(False, alias="isUnderAge18")
     create_time: int | None = Field(None, alias="createTime")
     stats: UserStats | None = None
+
+    @property
+    def url(self) -> str:
+        return f"https://www.tiktok.com/@{self.unique_id}"
 
 
 class VideoStats(_Base):
@@ -93,6 +98,16 @@ class Video(_Base):
     stitch_enabled: bool = Field(True, alias="stitchEnabled")
     secret: bool = False
     for_friend: bool = Field(False, alias="forFriend")
+
+    @property
+    def url(self) -> str:
+        return f"https://www.tiktok.com/@{self.author.unique_id}/video/{self.id}"
+
+    @property
+    def created_at(self) -> datetime | None:
+        if not self.create_time:
+            return None
+        return datetime.fromtimestamp(self.create_time, tz=timezone.utc)
 
 
 class Comment(_Base):

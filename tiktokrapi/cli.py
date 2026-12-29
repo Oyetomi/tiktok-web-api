@@ -9,12 +9,45 @@ import sys
 from pathlib import Path
 
 from . import Client
+from .types import Video
 
 
 def _open_client(settings: str | None, proxy: str | None) -> Client:
     if settings and Path(settings).exists():
         return Client.from_settings(settings, proxy=proxy, delay_range=(0.4, 0.9))
     return Client(proxy=proxy, delay_range=(0.4, 0.9))
+
+
+def _fmt_count(n: int | None) -> str:
+    if n is None:
+        return "?"
+    if n >= 1_000_000_000:
+        return f"{n / 1_000_000_000:.1f}B"
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M"
+    if n >= 1_000:
+        return f"{n / 1_000:.1f}K"
+    return str(n)
+
+
+def _format_video_lines(v: Video, idx: int) -> str:
+    dt = v.created_at.strftime("%Y-%m-%d") if v.created_at else "unknown   "
+    views = _fmt_count(v.stats.play_count if v.stats else None)
+    likes = _fmt_count(v.stats.digg_count if v.stats else None)
+    cmts = _fmt_count(v.stats.comment_count if v.stats else None)
+    dur = f"{v.video.duration}s" if (v.video and v.video.duration) else "?"
+    desc = " ".join((v.desc or "").split())[:72]
+    return (
+        f"  {idx}. [{dt}]  views={views:<6} likes={likes:<6} cmts={cmts:<5} dur={dur:<4}  {desc}\n"
+        f"     {v.url}"
+    )
+
+
+def _video_to_json_dict(v: Video) -> dict:
+    d = v.model_dump(mode="json")
+    d["url"] = v.url
+    d["created_at"] = v.created_at.isoformat() if v.created_at else None
+    return d
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -36,7 +69,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p_user = sub.add_parser("user", help="Fetch user profile by @username")
     p_user.add_argument("username", help="TikTok handle (with or without @)")
-    p_user.add_argument("--posts", type=int, default=0, help="Also list N latest videos")
+    p_user.add_argument("--posts", type=int, default=0, help="Also list N latest videos (newest first)")
+    p_user.add_argument("--json", action="store_true", dest="as_json", help="Output structured JSON")
 
     p_dl = sub.add_parser("download", help="Download a TikTok video MP4 by ID or URL")
     p_dl.add_argument("target", help="Video ID, full URL, or vm.tiktok.com short link")
@@ -50,6 +84,7 @@ def main(argv: list[str] | None = None) -> int:
     p_search.add_argument("keyword", help="Search query")
     p_search.add_argument("--users", action="store_true", help="Search users instead of videos")
     p_search.add_argument("--count", type=int, default=10, help="Number of results")
+    p_search.add_argument("--json", action="store_true", dest="as_json", help="Output structured JSON")
 
     args = parser.parse_args(argv)
 
@@ -74,15 +109,34 @@ def main(argv: list[str] | None = None) -> int:
     with _open_client(args.settings, args.proxy) as cl:
         if args.command == "me":
             me = cl.me()
-            print(json.dumps(me.model_dump(mode="json"), indent=2))
+            out = me.model_dump(mode="json")
+            out["url"] = me.url
+            print(json.dumps(out, indent=2))
         elif args.command == "user":
             u = cl.user_detail(unique_id=args.username)
-            print(f"@{u.unique_id} ({u.nickname}) | followers={u.stats.follower_count if u.stats else '?'}")
+            posts: list[Video] = []
             if args.posts > 0:
-                for v in cl.iter_user_posts(
-                    u.sec_uid, amount=args.posts, page_size=min(30, args.posts)
-                ):
-                    print(f"  {v.id}  likes={v.stats.digg_count if v.stats else '?'}  {v.desc[:60]}")
+                posts = list(
+                    cl.iter_user_posts(u.sec_uid, amount=args.posts, page_size=min(30, args.posts))
+                )
+            if args.as_json:
+                user_dict = u.model_dump(mode="json")
+                user_dict["url"] = u.url
+                payload = {"user": user_dict, "posts": [_video_to_json_dict(v) for v in posts]}
+                print(json.dumps(payload, indent=2))
+            else:
+                st = u.stats
+                print(
+                    f"@{u.unique_id} ({u.nickname}) | "
+                    f"followers={_fmt_count(st.follower_count if st else None)} | "
+                    f"following={_fmt_count(st.following_count if st else None)} | "
+                    f"videos={_fmt_count(st.video_count if st else None)} | "
+                    f"{u.url}"
+                )
+                if posts:
+                    print(f"Latest {len(posts)} posts (newest first):")
+                    for i, v in enumerate(posts, 1):
+                        print(_format_video_lines(v, i))
         elif args.command == "download":
             out = cl.video_download(args.target, folder=args.out)
             print(f"Downloaded -> {out} ({out.stat().st_size} bytes)")
@@ -92,11 +146,19 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "search":
             if args.users:
                 users, _, _ = cl.search_users_typed(args.keyword, count=args.count)
-                for u in users:
-                    print(f"@{u.unique_id:<22} followers={u.stats.follower_count if u.stats else '?'}  {u.nickname}")
+                if args.as_json:
+                    print(json.dumps([{**u.model_dump(mode="json"), "url": u.url} for u in users], indent=2))
+                else:
+                    for i, u in enumerate(users, 1):
+                        fc = _fmt_count(u.stats.follower_count if u.stats else None)
+                        print(f"  {i}. @{u.unique_id:<22} followers={fc:<6} {u.nickname}  {u.url}")
             else:
-                for v in cl.iter_search_videos(args.keyword, amount=args.count):
-                    print(f"{v.id}  @{v.author.unique_id:<18}  {v.desc[:60]}")
+                vids = list(cl.iter_search_videos(args.keyword, amount=args.count))
+                if args.as_json:
+                    print(json.dumps([_video_to_json_dict(v) for v in vids], indent=2))
+                else:
+                    for i, v in enumerate(vids, 1):
+                        print(_format_video_lines(v, i))
     return 0
 
 
