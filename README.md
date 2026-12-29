@@ -274,32 +274,53 @@ if messages:
 
 ## Command Line
 
+Run `tiktokrapi` on its own to see every command.
+
 ```bash
-tiktokrapi login                            # interactive menu (qr, password, email, session, cdp)
-tiktokrapi login qr                         # scan a QR code, auto-save settings.json
-tiktokrapi login password                   # email/username + password (HTTP + browser fallback)
-tiktokrapi login email                      # passwordless 6-digit email code
-tiktokrapi login session                    # verify & save an existing sessionid cookie
-tiktokrapi login cdp                        # import session from running Chrome/Brave (CDP)
-tiktokrapi me                               # your logged-in profile (--json for raw JSON)
-tiktokrapi user khaby.lame --posts 5        # profile and latest posts
-tiktokrapi video <id-or-url>                # detailed post metadata, sound, tags, subtitles
-tiktokrapi comments <id-or-url> --replies   # list comments (and optional top replies)
-tiktokrapi search "street food" --count 10  # search videos
-tiktokrapi search khaby --users             # search accounts
-tiktokrapi hashtag "#fyp" --count 10        # browse videos under a hashtag
-tiktokrapi fyp --count 10                   # browse the For You feed
-tiktokrapi inbox --limit 20                 # list recent direct messages (requires login)
-tiktokrapi download <id-or-url> --out .     # save an MP4
-tiktokrapi photo <id-or-url> --audio        # save carousel slides and sound
-tiktokrapi transcript <id-or-url>           # print a transcript (--vtt for timestamps)
-tiktokrapi music <music-id> --out .         # save an MP3
+# Browse
+tiktokrapi user khaby.lame --posts 5        # a profile and its newest posts
+tiktokrapi video <link>                     # details of a post
+tiktokrapi comments <link> --replies        # comments with their first replies
+tiktokrapi search "street food" --count 20  # find videos
+tiktokrapi search khaby --users             # find accounts
+tiktokrapi hashtag streetfood               # videos for a hashtag
+tiktokrapi fyp                              # the For You feed
+
+# Save
+tiktokrapi download <link> --out videos     # a video as MP4
+tiktokrapi photo <link> --audio             # carousel photos and their sound
+tiktokrapi music <id>                       # a sound as MP3
+tiktokrapi transcript <link>                # what is said (--vtt keeps the timestamps)
+
+# Your account
+tiktokrapi login                            # choose how to log in
+tiktokrapi login qr                         # or go straight to one: qr, password, email, session, cdp
+tiktokrapi me                               # your profile
+tiktokrapi inbox                            # recent direct messages
 ```
 
-Every `login` option saves the session automatically to `settings.json` (override with `--save <path>` or global `--settings <path>`). `login-qr` remains available as an alias for `login qr`. `me`, `user`, `video`, `comments`, `search`, `hashtag`, `fyp`, and `inbox` accept `--json`. Colors disable automatically when output is piped or `NO_COLOR` is set. Global options go before the command:
+`<link>` can be a full link, a `vm.tiktok.com` short link, or a post ID.
+
+`login qr` draws the code in the terminal, so it also works over SSH. If the window is too small or colors are off, it saves a PNG instead. The session is saved to `settings.json`; use `--save <file>` to choose another file.
+
+These options work with every command, before or after its name:
+
+| Option | Effect |
+|---|---|
+| `--settings <file>` | Use another session file |
+| `--proxy <url>` | Send requests through a proxy |
+| `--no-color` | Plain text output (also set by the `NO_COLOR` variable) |
+| `--debug` | Show the full error instead of a short explanation |
+
+### Using it in scripts
+
+* `user`, `video`, `comments`, `search`, `hashtag`, `fyp`, `me`, and `inbox` accept `--json`.
+* When output is piped, colors are off, links are never shortened, and `download`, `photo`, and `music` print only the saved paths.
+* Progress and errors go to stderr. Failed commands exit with a non-zero status.
 
 ```bash
-tiktokrapi --settings account1.json --proxy http://user:pass@host:port --no-color me
+open "$(tiktokrapi download <link>)"
+tiktokrapi search "street food" --json | jq -r '.[].url'
 ```
 
 ## API Reference
@@ -556,6 +577,7 @@ tiktokrapi/
 ├── im_proto.py      Protobuf encoding for direct messages
 ├── exceptions.py    Error hierarchy
 ├── cli.py           Command-line tool
+├── _ui.py           Terminal output for the command-line tool
 ├── auth/            QR, password, email-code, and browser login
 ├── signer/          Python bridge to the Node.js signing process
 └── mixins/          One module per API area (user, feed, search, ...)

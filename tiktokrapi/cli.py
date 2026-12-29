@@ -2,1110 +2,851 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import getpass
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
-import textwrap
+from collections.abc import Callable, Iterable
 from dataclasses import asdict
-from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, NoReturn
 
-from . import Client, exceptions
+from curl_cffi import CurlError
+
+from . import Client, __version__, exceptions
+from ._ui import (
+    UI,
+    Row,
+    Status,
+    age,
+    cell_width,
+    clean,
+    date,
+    duration,
+    file_size,
+    local_time,
+    plural,
+    qr_modules,
+    render_qr,
+    truncate,
+    wrap,
+)
+from ._ui import count as short
 from .im_proto import DirectMessage
 from .mixins.feed import parse_webvtt_transcript
-from .types import Comment, Music, User, Video
+from .types import Comment, User, Video
 
-_SEP = "  ·  "
+DEFAULT_SETTINGS = "settings.json"
+DEFAULT_QR_FILE = "tiktok_login_qr.png"
 
-_LOGIN_MENU: tuple[tuple[str, str, str, str], ...] = (
-    ("1", "qr", "Scan a QR code with the TikTok mobile app", "recommended"),
-    ("2", "password", "Email or username + password (HTTP with browser fallback)", ""),
-    ("3", "email", "Passwordless 6-digit email verification code", ""),
-    ("4", "session", "Paste an existing sessionid cookie", ""),
-    ("5", "cdp", "Import an already logged-in Chrome/Brave session (CDP)", ""),
+# (command, arguments, summary) — drives both the overview and each command's own help.
+COMMANDS: dict[str, list[tuple[str, str, str]]] = {
+    "Browse": [
+        ("user", "<name>", "Show a profile (add --posts 5 for recent posts)"),
+        ("video", "<link>", "Show the details of a post"),
+        ("comments", "<link>", "Read comments (add --replies for threads)"),
+        ("search", "<words>", "Find videos (add --users for accounts)"),
+        ("hashtag", "<tag>", "List videos for a hashtag"),
+        ("fyp", "", "Show the For You feed"),
+    ],
+    "Save": [
+        ("download", "<link>", "Save a video as MP4"),
+        ("photo", "<link>", "Save the photos from a carousel post"),
+        ("music", "<id>", "Save a sound as MP3"),
+        ("transcript", "<link>", "Print what is said in a video"),
+    ],
+    "Your account": [
+        ("login", "[method]", "Log in and save the session"),
+        ("me", "", "Show your profile"),
+        ("inbox", "", "Read recent direct messages"),
+    ],
+}
+SUMMARIES = {name: summary for group in COMMANDS.values() for name, _, summary in group}
+
+LOGIN_METHODS: list[tuple[str, str, str]] = [
+    ("qr", "QR code", "Scan with the TikTok app (recommended)"),
+    ("password", "Password", "Email or username, with 2FA if you use it"),
+    ("email", "Email code", "Get a 6-digit code by email"),
+    ("session", "Session ID", "Paste a sessionid cookie"),
+    ("cdp", "Browser", "Copy the session from an open Chrome or Brave"),
+]
+LOGIN_ALIASES = {"": "qr", "pass": "password", "code": "email", "sessionid": "session",
+                 "browser": "cdp", "chrome": "cdp", "brave": "cdp"}
+
+EXAMPLES = (
+    "tiktokrapi user khaby.lame --posts 5",
+    'tiktokrapi search "street food" --count 20',
+    "tiktokrapi download https://vm.tiktok.com/abc123/ --out videos",
 )
 
-_LOGIN_CHOICE_MAP: dict[str, str] = {
-    "": "qr",
-    "1": "qr",
-    "qr": "qr",
-    "2": "password",
-    "password": "password",
-    "pass": "password",
-    "3": "email",
-    "email": "email",
-    "code": "email",
-    "4": "session",
-    "session": "session",
-    "sessionid": "session",
-    "5": "cdp",
-    "cdp": "cdp",
-    "browser": "cdp",
-    "chrome": "cdp",
-}
 
-_QR_STATUS_LABELS: dict[str, tuple[str, str]] = {
-    "new": ("waiting", "Waiting for QR scan in the TikTok mobile app…"),
-    "scanned": ("scanned", "QR scanned — tap Confirm in the TikTok app"),
-    "confirmed": ("confirmed", "Confirmed! Finalizing session…"),
-    "expired": ("expired", "QR code expired"),
-    "refused": ("refused", "Login refused in app"),
-}
+class CLIError(Exception):
+    """A problem to show the user, with an optional next step."""
+
+    def __init__(self, message: str, hint: str = "") -> None:
+        super().__init__(message)
+        self.hint = hint
 
 
-class _Style:
-    """Minimal ANSI styler that disables itself on non-TTY or NO_COLOR."""
-
-    def __init__(self, enabled: bool) -> None:
-        self.enabled = enabled
-
-    def _wrap(self, code: str, text: str) -> str:
-        if not self.enabled or not text:
-            return text
-        return f"\033[{code}m{text}\033[0m"
-
-    def bold(self, text: str) -> str:
-        return self._wrap("1", text)
-
-    def dim(self, text: str) -> str:
-        return self._wrap("2", text)
-
-    def cyan(self, text: str) -> str:
-        return self._wrap("36", text)
-
-    def bold_cyan(self, text: str) -> str:
-        return self._wrap("1;36", text)
-
-    def dim_cyan(self, text: str) -> str:
-        return self._wrap("2;36", text)
-
-    def green(self, text: str) -> str:
-        return self._wrap("32", text)
-
-    def bold_green(self, text: str) -> str:
-        return self._wrap("1;32", text)
-
-    def magenta(self, text: str) -> str:
-        return self._wrap("35", text)
-
-    def yellow(self, text: str) -> str:
-        return self._wrap("33", text)
-
-    def red(self, text: str) -> str:
-        return self._wrap("1;31", text)
+# --- shared pieces --------------------------------------------------------------------------
 
 
-def _is_tty() -> bool:
-    return bool(getattr(sys.stdout, "isatty", lambda: False)())
+def _handle(user: User | None) -> str:
+    return f"@{clean(user.unique_id)}" if user and user.unique_id else "Unknown account"
 
 
-def _use_color(no_color: bool = False) -> bool:
-    if no_color or os.environ.get("NO_COLOR") is not None:
-        return False
-    if os.environ.get("TERM") == "dumb":
-        return False
-    return _is_tty()
+def _caption(v: Video) -> str:
+    return clean(v.desc) or clean(v.image_title)
 
 
-def _term_width() -> int:
-    cols = shutil.get_terminal_size(fallback=(100, 24)).columns
-    return max(60, min(cols, 100))
-
-
-def _open_client(settings: str | None, proxy: str | None) -> Client:
-    if settings and Path(settings).exists():
-        return Client.from_settings(settings, proxy=proxy, delay_range=(0.4, 0.9))
-    return Client(proxy=proxy, delay_range=(0.4, 0.9))
-
-
-def _fmt_num(val: float, suffix: str) -> str:
-    s = f"{val:.1f}".rstrip("0").rstrip(".")
-    return f"{s}{suffix}"
-
-
-def _fmt_count(n: int | None) -> str:
-    if n is None:
-        return "?"
-    if n >= 1_000_000_000_000:
-        return _fmt_num(n / 1_000_000_000_000, "T")
-    if n >= 1_000_000_000:
-        return _fmt_num(n / 1_000_000_000, "B")
-    if n >= 1_000_000:
-        return _fmt_num(n / 1_000_000, "M")
-    if n >= 1_000:
-        return _fmt_num(n / 1_000, "K")
-    return str(n)
-
-
-def _plural(n: int | None, singular: str, plural: str | None = None) -> str:
-    return singular if n == 1 else (plural or f"{singular}s")
-
-
-def _fmt_duration(seconds: int | None) -> str | None:
-    if not seconds or seconds <= 0:
-        return None
-    if seconds < 60:
-        return f"{seconds}s"
-    mins, secs = divmod(seconds, 60)
-    return f"{mins}m {secs:02d}s"
-
-
-def _fmt_media_tag(v: Video) -> str | None:
+def _length(v: Video) -> str:
     if v.is_photo:
-        n = len(v.images)
-        return f"photo ({n} {'slide' if n == 1 else 'slides'})"
-    return _fmt_duration(v.video.duration if v.video else None)
+        return f"{len(v.images)} {'pic' if len(v.images) == 1 else 'pics'}"
+    return duration(v.video.duration if v.video else None)
 
 
-def _fmt_size(num_bytes: int) -> str:
-    if num_bytes >= 1024 * 1024:
-        return f"{num_bytes / (1024 * 1024):.2f} MB"
-    if num_bytes >= 1024:
-        return f"{num_bytes / 1024:.1f} KB"
-    return f"{num_bytes} B"
+def _media_facts(v: Video) -> list[str]:
+    size = f"{v.video.width}×{v.video.height}" if v.video and v.video.width and not v.is_photo else ""
+    return [f for f in (_length(v), size) if f]
 
 
-def _fmt_ts(ts: int | None, *, with_time: bool = False) -> str:
-    if not ts:
-        return "unknown date"
-    # ByteDance IM create_time is sometimes in milliseconds
-    sec = ts / 1000.0 if ts > 10_000_000_000 else float(ts)
-    dt = datetime.fromtimestamp(sec, tz=timezone.utc)
-    return dt.strftime("%Y-%m-%d %H:%M") if with_time else dt.strftime("%Y-%m-%d")
+def _links_with_handles(ui: UI, items: list[tuple[User, str, str]]) -> list[str]:
+    """`@handle  link` lines for `(user, url, fallback)`, sized to sit under a table title."""
+    room = ui.width - ui.table_indent(len(items)) - 2
+    # On very narrow terminals a long name gives way to the post ID, which other commands need.
+    handles = [truncate(_handle(user), room - len(alt)) if ui.tty else _handle(user) for user, _, alt in items]
+    links = ui.links([(url, alt, room - cell_width(h)) for h, (_, url, alt) in zip(handles, items, strict=True)])
+    return [f"{ui.accent(h)}  {link}".rstrip() for h, link in zip(handles, links, strict=True)]
 
 
-def _truncate(text: str, max_len: int) -> str:
-    clean = " ".join(text.split())
-    if len(clean) <= max_len:
-        return clean
-    if max_len <= 1:
-        return "…"
-    cut = clean[: max_len - 1]
-    last_space = cut.rfind(" ")
-    if last_space >= int(max_len * 0.55):
-        cut = cut[:last_space].rstrip(" ,;:-.")
-    return f"{cut}…"
-
-
-def _format_header(title: str, subtitle: str, style: _Style, width: int) -> str:
-    rule = style.dim("─" * min(width, 84))
-    if subtitle:
-        sep = style.dim(_SEP)
-        return f"{style.bold(title)}{sep}{style.dim(subtitle)}\n{rule}"
-    return f"{style.bold(title)}\n{rule}"
-
-
-def _format_video_card(
-    v: Video,
-    idx: int,
-    *,
-    index_width: int,
-    show_author: bool,
-    style: _Style,
-    max_width: int,
-) -> str:
-    num = style.dim(f"{idx:>{index_width}}.")
-    pad = " " * (index_width + 2)
-    sep = style.dim(_SEP)
-
-    header_parts: list[str] = []
-    if show_author:
-        handle = f"@{v.author.unique_id}"
-        if v.author.verified:
-            handle = f"{handle} ✓"
-        header_parts.append(style.bold_cyan(handle))
-
-    if v.created_at:
-        dt = v.created_at.strftime("%Y-%m-%d")
-        header_parts.append(style.bold(dt) if not show_author else style.dim(dt))
-    elif not show_author:
-        header_parts.append(style.dim("unknown date"))
-
-    tag = _fmt_media_tag(v)
-    if tag:
-        header_parts.append(style.magenta(tag) if v.is_photo else style.dim(tag))
-
-    line1 = f"{num} {sep.join(header_parts)}"
-
-    raw_caption = (v.desc or "").strip() or (v.image_title or "").strip()
-    caption_limit = max(36, max_width - len(pad))
-    if raw_caption:
-        line2 = f"{pad}{_truncate(raw_caption, caption_limit)}"
+def show_videos(ui: UI, title: str, note: str, videos: list[Video], *, author: bool = True) -> None:
+    if author:
+        below = _links_with_handles(ui, [(v.author, v.url, v.id) for v in videos])
     else:
-        line2 = f"{pad}{style.dim('(no caption)')}"
-
-    stat_parts: list[str] = []
-    if v.stats:
-        stat_parts.append(f"{style.bold(_fmt_count(v.stats.play_count))} {style.dim(_plural(v.stats.play_count, 'view'))}")
-        stat_parts.append(f"{style.bold(_fmt_count(v.stats.digg_count))} {style.dim(_plural(v.stats.digg_count, 'like'))}")
-        stat_parts.append(f"{style.bold(_fmt_count(v.stats.comment_count))} {style.dim(_plural(v.stats.comment_count, 'comment'))}")
-        if v.stats.share_count > 0:
-            stat_parts.append(f"{style.bold(_fmt_count(v.stats.share_count))} {style.dim(_plural(v.stats.share_count, 'share'))}")
-    else:
-        stat_parts.append(style.dim("no stats"))
-    line3 = f"{pad}{sep.join(stat_parts)}"
-
-    line4 = f"{pad}{style.dim_cyan(v.url)}"
-    return "\n".join((line1, line2, line3, line4))
+        room = ui.width - ui.table_indent(len(videos))
+        below = ui.links([(v.url, v.id, room) for v in videos])
+    rows = []
+    for v, line in zip(videos, below, strict=True):
+        s, caption = v.stats, _caption(v)
+        rows.append(Row(
+            title=caption or "No caption",
+            muted=not caption,
+            cells=[short(s.play_count) if s else "–", short(s.digg_count) if s else "–",
+                   short(s.comment_count) if s else "–", age(v.create_time), _length(v)],
+            below=line,
+        ))
+    ui.table(title, note, [("Views", 4), ("Likes", 2), ("Comments", 0), ("Posted", 3), ("Length", 1)], rows)
 
 
-def _format_video_detail(v: Video, style: _Style, max_width: int) -> str:
-    sep = style.dim(_SEP)
-    wrap_w = min(max_width, 84)
-    handle = f"@{v.author.unique_id}"
-    if v.author.verified:
-        handle = f"{handle} ✓"
-
-    meta_bits: list[str] = []
-    if v.created_at:
-        meta_bits.append(v.created_at.strftime("%Y-%m-%d %H:%M UTC"))
-    tag = _fmt_media_tag(v)
-    if tag:
-        meta_bits.append(tag)
-    if v.video and v.video.width and v.video.height:
-        meta_bits.append(f"{v.video.width}×{v.video.height}")
-
-    title = f"{handle}  ({v.author.nickname})" if v.author.nickname else handle
-    lines = [_format_header(title, "  ·  ".join(meta_bits), style, max_width)]
-
-    raw_caption = (v.desc or "").strip() or (v.image_title or "").strip()
-    if raw_caption:
-        lines.append(textwrap.fill(" ".join(raw_caption.split()), width=wrap_w))
-    else:
-        lines.append(style.dim("(no caption)"))
-
-    if v.stats:
-        stats = [
-            f"{style.bold(_fmt_count(v.stats.play_count))} {style.dim('views')}",
-            f"{style.bold(_fmt_count(v.stats.digg_count))} {style.dim('likes')}",
-            f"{style.bold(_fmt_count(v.stats.comment_count))} {style.dim('comments')}",
-            f"{style.bold(_fmt_count(v.stats.share_count))} {style.dim('shares')}",
-        ]
-        if v.stats.collect_count > 0:
-            stats.append(f"{style.bold(_fmt_count(v.stats.collect_count))} {style.dim('saves')}")
-        lines.append("")
-        lines.append(sep.join(stats))
-
-    details: list[tuple[str, str]] = [("ID", v.id)]
-    if v.music and v.music.title:
-        m_str = v.music.title
-        if v.music.author_name:
-            m_str += f" — {v.music.author_name}"
-        if v.music.id:
-            m_str += f" ({v.music.id})"
-        details.append(("Sound", m_str))
-    if v.hashtags:
-        tags = " ".join(f"#{h.name}" for h in v.hashtags if h.name)
-        if tags:
-            details.append(("Tags", _truncate(tags, max(36, wrap_w - 12))))
-    if v.video and v.video.subtitles:
-        langs = sorted({s.language for s in v.video.subtitles if s.language})
-        if langs:
-            details.append(("Subtitles", ", ".join(langs)))
-    details.append(("URL", style.dim_cyan(v.url)))
-
-    lines.append("")
-    for k, val in details:
-        lines.append(f"{style.dim(f'{k:<10}')} {val}")
-    return "\n".join(lines)
-
-
-def _format_user_header(u: User, style: _Style, max_width: int) -> str:
-    sep = style.dim(_SEP)
-    handle = f"@{u.unique_id}"
-    if u.verified:
-        handle = f"{handle} ✓"
-    title = style.bold_cyan(handle)
-    if u.nickname:
-        title += f"  {style.bold(u.nickname)}"
-    if u.private_account:
-        title += f"  {style.yellow('[private]')}"
-
-    lines = [title]
-
-    if u.stats:
-        stats = [
-            f"{style.bold(_fmt_count(u.stats.follower_count))} {style.dim(_plural(u.stats.follower_count, 'follower'))}",
-            f"{style.bold(_fmt_count(u.stats.following_count))} {style.dim('following')}",
-        ]
-        if u.stats.heart_count > 0:
-            stats.append(f"{style.bold(_fmt_count(u.stats.heart_count))} {style.dim(_plural(u.stats.heart_count, 'like'))}")
-        stats.append(f"{style.bold(_fmt_count(u.stats.video_count))} {style.dim(_plural(u.stats.video_count, 'video'))}")
-        lines.append(sep.join(stats))
-
-    bio = (u.signature or "").strip()
-    if bio:
-        lines.append(style.dim(_truncate(bio, max(40, max_width))))
-
-    lines.append(style.dim_cyan(u.url))
-    return "\n".join(lines)
-
-
-def _format_user_card(
-    u: User,
-    idx: int,
-    *,
-    index_width: int,
-    style: _Style,
-    max_width: int,
-) -> str:
-    num = style.dim(f"{idx:>{index_width}}.")
-    pad = " " * (index_width + 2)
-    sep = style.dim(_SEP)
-
-    handle = f"@{u.unique_id}"
-    if u.verified:
-        handle = f"{handle} ✓"
-    line1 = f"{num} {style.bold_cyan(handle)}"
-    if u.nickname:
-        line1 += f"  {style.bold(u.nickname)}"
-
-    meta_parts: list[str] = []
-    if u.stats:
-        meta_parts.append(f"{style.bold(_fmt_count(u.stats.follower_count))} {style.dim('followers')}")
-        if u.stats.video_count > 0:
-            meta_parts.append(f"{style.bold(_fmt_count(u.stats.video_count))} {style.dim('videos')}")
-    meta_parts.append(style.dim_cyan(u.url))
-    lines = [line1, f"{pad}{sep.join(meta_parts)}"]
-
-    bio = (u.signature or "").strip()
-    if bio:
-        lines.append(f"{pad}{style.dim(_truncate(bio, max(36, max_width - len(pad))))}")
-
-    return "\n".join(lines)
-
-
-def _format_comment_card(
-    c: Comment,
-    idx: int,
-    *,
-    index_width: int,
-    replies: list[Comment] | None,
-    style: _Style,
-    max_width: int,
-) -> str:
-    num = style.dim(f"{idx:>{index_width}}.")
-    pad = " " * (index_width + 2)
-    sep = style.dim(_SEP)
-
-    author = f"@{c.user.unique_id}" if (c.user and c.user.unique_id) else "(unknown)"
-    if c.user and c.user.verified:
-        author = f"{author} ✓"
-    dt = _fmt_ts(c.create_time)
-    line1 = f"{num} {style.bold_cyan(author)}{sep}{style.dim(dt)}"
-
-    text_w = max(36, min(max_width, 88) - len(pad))
-    body = textwrap.fill(" ".join((c.text or "").split()), width=text_w) or style.dim("(empty)")
-    body_lines = [f"{pad}{ln}" for ln in body.splitlines()]
-
-    meta = [f"{style.bold(_fmt_count(c.digg_count))} {style.dim(_plural(c.digg_count, 'like'))}"]
-    if c.reply_comment_total > 0:
-        lbl = _plural(c.reply_comment_total, "reply", "replies")
-        meta.append(f"{style.bold(_fmt_count(c.reply_comment_total))} {style.dim(lbl)}")
-    lines = [line1, *body_lines, f"{pad}{sep.join(meta)}"]
-
-    if replies:
-        r_limit = max(30, text_w - 4)
-        for rep in replies:
-            r_author = f"@{rep.user.unique_id}" if (rep.user and rep.user.unique_id) else "(unknown)"
-            r_raw = (rep.text or "").strip()
-            r_text = _truncate(r_raw, r_limit) if r_raw else style.dim("(sticker/media)")
-            r_likes = f"{_fmt_count(rep.digg_count)} {_plural(rep.digg_count, 'like')}"
-            lines.append(
-                f"{pad}  {style.dim('↳')} {style.cyan(r_author)}  {r_text}  {style.dim(f'({r_likes})')}"
-            )
-
-    return "\n".join(lines)
-
-
-def _format_dm_card(
-    m: DirectMessage,
-    idx: int,
-    *,
-    index_width: int,
-    style: _Style,
-    max_width: int,
-) -> str:
-    num = style.dim(f"{idx:>{index_width}}.")
-    pad = " " * (index_width + 2)
-    sep = style.dim(_SEP)
-
-    ts = _fmt_ts(m.create_time, with_time=True)
-    sender = f"uid:{m.sender}" if m.sender else "unknown sender"
-    conv = m.conversation_id or f"short:{m.conversation_short_id}"
-    line1 = f"{num} {style.bold_cyan(sender)}{sep}{style.dim(ts)}{sep}{style.dim(conv)}"
-
-    text = (m.text or "").strip()
-    limit = max(36, max_width - len(pad))
-    line2 = f"{pad}{_truncate(text, limit)}" if text else f"{pad}{style.dim(f'(type {m.message_type})')}"
-    return f"{line1}\n{line2}"
-
-
-def _format_download_video(v: Video, out: Path, style: _Style, width: int) -> str:
-    size = _fmt_size(out.stat().st_size)
-    sep = style.dim(_SEP)
-    bits = [style.bold_cyan(f"@{v.author.unique_id}")]
-    if v.created_at:
-        bits.append(style.dim(v.created_at.strftime("%Y-%m-%d")))
-    dur = _fmt_duration(v.video.duration if v.video else None)
-    if dur:
-        bits.append(style.dim(dur))
-    if v.video and v.video.width and v.video.height:
-        bits.append(style.dim(f"{v.video.width}×{v.video.height}"))
-
-    lines = [
-        _format_header("Saved video", size, style, width),
-        sep.join(bits),
-    ]
-    cap = (v.desc or "").strip()
-    if cap:
-        lines.append(_truncate(cap, min(width, 84)))
-    lines.append(f"{style.bold_green('✓')} {out}")
-    return "\n".join(lines)
-
-
-def _format_download_photo(
-    v: Video, paths: list[Path], *, include_audio: bool, style: _Style, width: int
-) -> str:
-    sizes = [p.stat().st_size for p in paths]
-    total = sum(sizes)
-    slide_count = sum(1 for p in paths if p.suffix.lower() != ".mp3")
-    parts = [f"{slide_count} {'slide' if slide_count == 1 else 'slides'}"]
-    if include_audio and any(p.suffix.lower() == ".mp3" for p in paths):
-        parts.append("+ audio")
-    subtitle = f"{' '.join(parts)}  ·  {_fmt_size(total)} total"
-
-    sep = style.dim(_SEP)
-    meta = [style.bold_cyan(f"@{v.author.unique_id}")]
-    if v.created_at:
-        meta.append(style.dim(v.created_at.strftime("%Y-%m-%d")))
-
-    lines = [
-        _format_header("Saved photo carousel", subtitle, style, width),
-        sep.join(meta),
-    ]
-    cap = (v.desc or "").strip() or (v.image_title or "").strip()
-    if cap:
-        lines.append(_truncate(cap, min(width, 84)))
-
-    name_w = max((len(p.name) for p in paths), default=8)
-    for p, sz in zip(paths, sizes, strict=True):
-        lines.append(f"  {style.dim('•')} {p.name:<{name_w}}  {style.dim(_fmt_size(sz))}")
-    lines.append(f"{style.bold_green('✓')} {paths[0].parent}/")
-    return "\n".join(lines)
-
-
-def _format_download_music(m: Music, out: Path, style: _Style, width: int) -> str:
-    size = _fmt_size(out.stat().st_size)
-    sep = style.dim(_SEP)
-    title = m.title or f"music {m.id}"
-    bits = [style.bold(title)]
-    if m.author_name:
-        bits.append(style.cyan(m.author_name))
-    dur = _fmt_duration(m.duration)
-    if dur:
-        bits.append(style.dim(dur))
-
-    return "\n".join([
-        _format_header("Saved sound", size, style, width),
-        sep.join(bits),
-        f"{style.bold_green('✓')} {out}",
+def show_users(ui: UI, title: str, note: str, users: list[User]) -> None:
+    below = _links_with_handles(ui, [(u, u.url, "") for u in users])
+    ui.table(title, note, [("Followers", 1)], [
+        Row(
+            title=clean(u.nickname) or _handle(u),
+            mark="✓" if u.verified else "",
+            cells=[short(u.stats.follower_count) if u.stats else "–"],
+            below=line,
+        )
+        for u, line in zip(users, below, strict=True)
     ])
 
 
-def _video_to_json_dict(v: Video) -> dict:
-    d = v.model_dump(mode="json")
-    d["url"] = v.url
-    d["created_at"] = v.created_at.isoformat() if v.created_at else None
-    return d
+def _list_videos(ui: UI, title: str, note: str, videos: list[Video], *, empty: str, author: bool = True) -> None:
+    if videos:
+        show_videos(ui, title, note, videos, author=author)
+    else:
+        ui.heading(title, note)
+        ui.empty(empty)
 
 
-def _comment_to_json_dict(c: Comment, replies: list[Comment] | None = None) -> dict:
-    d = c.model_dump(mode="json")
-    if replies is not None:
-        d["replies"] = [r.model_dump(mode="json") for r in replies]
-    return d
+def show_profile(ui: UI, u: User) -> None:
+    name = clean(u.nickname) or _handle(u)
+    print(ui.bold(name) + (f" {ui.accent('✓')}" if u.verified else ""))
+    print(ui.dots(ui.accent(_handle(u)), ui.warn("Private account") if u.private_account else ""))
+    print(ui.link(u.url, ui.width))
+    if u.stats:
+        s = u.stats
+        items = [(s.follower_count, "followers"), (s.following_count, "following")]
+        if s.heart_count > 0:  # TikTok sends 0 or an overflowed number for the largest accounts
+            items.append((s.heart_count, "likes"))
+        print()
+        ui.stats([*items, (s.video_count, "videos")])
+    if clean(u.signature):
+        print()
+        for line in (u.signature or "").splitlines():
+            ui.paragraph(clean(line))
+
+
+def show_video(ui: UI, v: Video) -> None:
+    name = clean(v.author.nickname) or _handle(v.author)
+    print(ui.bold(name) + (f" {ui.accent('✓')}" if v.author.verified else "") + f"  {ui.accent(_handle(v.author))}")
+    print(ui.dim(" · ".join(f for f in (date(v.create_time), *_media_facts(v)) if f)))
+    print()
+    caption = _caption(v)
+    if caption:
+        ui.paragraph(caption)
+    else:
+        ui.empty("No caption")
+    if v.stats:
+        s = v.stats
+        print()
+        ui.stats([(s.play_count, "views"), (s.digg_count, "likes"), (s.comment_count, "comments"),
+                  (s.share_count, "shares"), (s.collect_count, "saves")])
+
+    room = ui.reading_width - 11
+    fields = []
+    if v.music and clean(v.music.title):
+        sound = " – ".join(p for p in (clean(v.music.title), clean(v.music.author_name)) if p)
+        sound_id = f"  {v.music.id}" if v.music.id else ""
+        fields.append(("Sound", truncate(sound, room - len(sound_id)) + ui.dim(sound_id)))
+    extra = [f"#{clean(h.name)}" for h in v.hashtags if h.name and f"#{h.name}".lower() not in caption.lower()]
+    if extra:
+        fields.append(("Tags", truncate(" ".join(extra), room)))
+    languages = sorted({clean(s.language) for s in v.video.subtitles if s.language}) if v.video else []
+    if languages:
+        fields.append(("Subtitles", truncate(", ".join(languages), room)))
+    fields.append(("Link", ui.link(v.url, ui.width - 11, fallback=v.id)))
+    print()
+    ui.fields(fields)
+
+
+def show_comments(ui: UI, comments: list[Comment], replies: dict[str, list[Comment]]) -> None:
+    for i, c in enumerate(comments):
+        if i:
+            print()
+        tick = f" {ui.accent('✓')}" if c.user and c.user.verified else ""
+        facts = [age(c.create_time)]
+        if c.digg_count:
+            facts.append(plural(c.digg_count, "like"))
+        if c.reply_comment_total:
+            facts.append(plural(c.reply_comment_total, "reply", "replies"))
+        print(f"{ui.accent(_handle(c.user))}{tick}  {ui.dim(' · '.join(facts))}")
+        if clean(c.text):
+            ui.paragraph(clean(c.text))
+        else:
+            ui.empty("Sticker or image")
+        shown = replies.get(c.cid, [])
+        for r in shown:
+            likes = f"  {ui.dim(plural(r.digg_count, 'like'))}" if r.digg_count else ""
+            print(f"  {ui.dim('│')} {ui.accent(_handle(r.user))}{likes}")
+            for line in wrap(clean(r.text), ui.reading_width - 4) or [ui.dim("Sticker or image")]:
+                print(f"  {ui.dim('│')} {line}")
+        hidden = c.reply_comment_total - len(shown)
+        if shown and hidden > 0:
+            print(f"  {ui.dim('│ ' + plural(hidden, 'more reply', 'more replies'))}")
+
+
+def _message_text(m: DirectMessage) -> str:
+    """Readable text, or "" for shared posts, stickers, and other structured messages."""
+    text = clean(m.text)
+    try:
+        return "" if isinstance(json.loads(m.content), dict) and text == clean(m.content) else text
+    except ValueError:
+        return text
+
+
+def show_inbox(ui: UI, messages: list[DirectMessage], own_id: str) -> None:
+    """Conversations with the newest first; messages inside each read top to bottom."""
+    groups: dict[str, list[DirectMessage]] = {}
+    for m in sorted(messages, key=lambda m: m.create_time, reverse=True):
+        groups.setdefault(m.conversation_id or str(m.conversation_short_id), []).append(m)
+    for i, (conversation, group) in enumerate(groups.items()):
+        others = {str(m.sender) for m in group if m.sender} - {own_id}
+        if own_id and not others:  # only your own messages: the ID ends with both participants
+            others = {p for p in conversation.split(":")[2:] if p != own_id}
+        title = f"User {next(iter(others))}" if len(others) == 1 else "Group chat" if others else "Conversation"
+        if not own_id and len(others) == 2:
+            title = "Conversation"
+        if i:
+            print()
+        print(f"{ui.bold(title)}  {ui.dim(age(group[0].create_time))}")
+        for m in reversed(group):
+            when = local_time(m.create_time)
+            stamp = f"{when.day:>2} {when:%b %H:%M}" if when else " " * 12
+            mine = bool(own_id) and str(m.sender) == own_id
+            who = "You" if mine else "Them" if len(others) == 1 else f"…{str(m.sender)[-4:]}"
+            lines = wrap(_message_text(m), ui.reading_width - 23) or [ui.dim("Not a text message")]
+            print(f"  {ui.dim(stamp)}  {ui.accent(f'{who:<7}') if mine else f'{who:<7}'}{lines[0]}")
+            for line in lines[1:]:
+                print(" " * 23 + line)
+
+
+def show_saved(ui: UI, name: str, facts: str, details: list[str], caption: str = "") -> None:
+    print(f"{ui.good('✓')} Saved {ui.bold(name)}  {ui.dim(facts)}")
+    if any(details):
+        print(f"  {ui.dots(*details)}")
+    if caption:
+        print(f"  {ui.dim(truncate(caption, ui.reading_width - 2))}")
+
+
+# --- commands -------------------------------------------------------------------------------
+
+
+def _open_client(args: argparse.Namespace) -> Client:
+    path = Path(args.settings)
+    if not path.exists():
+        if args.settings != DEFAULT_SETTINGS:
+            raise CLIError(f"There is no settings file at {path}.", f"Create it with: tiktokrapi login --save {path}")
+        return Client(proxy=args.proxy, delay_range=(0.4, 0.9))
+    try:
+        return Client.from_settings(path, proxy=args.proxy, delay_range=(0.4, 0.9))
+    except ValueError as exc:
+        raise CLIError(f"{path} is not a valid settings file.", "Create a new one with: tiktokrapi login") from exc
+
+
+def _collect(items: Iterable[Any], total: int, status: Status, noun: str) -> list[Any]:
+    out: list[Any] = []
+    for item in items:
+        out.append(item)
+        status.update(f"Loading {noun}… {len(out)}" + (f" of {total}" if total > 0 else ""))
+    return out
+
+
+def _json(data: Any) -> None:
+    print(json.dumps(data, indent=2, ensure_ascii=False))
+
+
+def _user_json(u: User) -> dict[str, Any]:
+    return {**u.model_dump(mode="json"), "url": u.url}
+
+
+def _video_json(v: Video) -> dict[str, Any]:
+    created = v.created_at.isoformat() if v.created_at else None
+    return {**v.model_dump(mode="json"), "url": v.url, "created_at": created}
+
+
+def cmd_me(args: argparse.Namespace, ui: UI) -> None:
+    with ui.status("Loading your profile…"), _open_client(args) as cl:
+        user = cl.me()
+    if args.as_json:
+        _json(_user_json(user))
+    else:
+        show_profile(ui, user)
+
+
+def cmd_user(args: argparse.Namespace, ui: UI) -> None:
+    name = args.username.strip().lstrip("@")
+    posts: list[Video] = []
+    with ui.status(f"Loading @{name}…") as status, _open_client(args) as cl:
+        try:
+            user = cl.user_detail(unique_id=name)
+        except exceptions.NotFound as exc:
+            raise CLIError(f"There is no TikTok account called @{name}.",
+                           f"Search for it with: tiktokrapi search {name} --users") from exc
+        if args.posts > 0:
+            found = cl.iter_user_posts(user.sec_uid, amount=args.posts, page_size=min(30, args.posts))
+            posts = _collect(found, args.posts, status, "posts")
+    if args.as_json:
+        _json({"user": _user_json(user), "posts": [_video_json(v) for v in posts]})
+        return
+    show_profile(ui, user)
+    if args.posts > 0:
+        print()
+        _list_videos(ui, "Latest posts", str(len(posts)), posts, author=False,
+                     empty="This account is private." if user.private_account else "No posts found.")
+
+
+def cmd_video(args: argparse.Namespace, ui: UI) -> None:
+    with ui.status("Loading post…"), _open_client(args) as cl:
+        video = cl.video_info(args.target)
+    if args.as_json:
+        _json(_video_json(video))
+    else:
+        show_video(ui, video)
+
+
+def cmd_comments(args: argparse.Namespace, ui: UI) -> None:
+    replies: dict[str, list[Comment]] = {}
+    with ui.status("Loading comments…") as status, _open_client(args) as cl:
+        video_id = cl.resolve_video_id(args.target)
+        comments = _collect(cl.iter_comments(video_id, amount=args.count), args.count, status, "comments")
+        threads = [c for c in comments if c.reply_comment_total > 0] if args.replies else []
+        for i, c in enumerate(threads, 1):
+            status.update(f"Loading replies… {i} of {len(threads)}")
+            replies[c.cid] = cl.comment_replies(video_id, c.cid, count=3)[0]
+    if args.as_json:
+        _json([
+            {**c.model_dump(mode="json"),
+             **({"replies": [r.model_dump(mode="json") for r in replies.get(c.cid, [])]} if args.replies else {})}
+            for c in comments
+        ])
+        return
+    ui.heading("Comments", str(len(comments)))
+    if comments:
+        show_comments(ui, comments, replies)
+    else:
+        ui.empty("No comments on this post.")
+
+
+def cmd_search(args: argparse.Namespace, ui: UI) -> None:
+    title = f"“{clean(args.keyword)}”"
+    if args.users:
+        with ui.status("Searching accounts…"), _open_client(args) as cl:
+            users = cl.search_users_typed(args.keyword, count=args.count)[0]
+        users = users[: args.count] if args.count > 0 else users
+        if args.as_json:
+            _json([_user_json(u) for u in users])
+            return
+        if users:
+            show_users(ui, title, plural(len(users), "account"), users)
+        else:
+            ui.heading(title)
+            ui.empty("No accounts found. Try a shorter name.")
+        return
+    with ui.status("Searching videos…") as status, _open_client(args) as cl:
+        videos = _collect(cl.iter_search_videos(args.keyword, amount=args.count), args.count, status, "videos")
+    if args.as_json:
+        _json([_video_json(v) for v in videos])
+        return
+    _list_videos(ui, title, plural(len(videos), "video"), videos, empty="Nothing matched. Try different words.")
+
+
+def cmd_hashtag(args: argparse.Namespace, ui: UI) -> None:
+    tag = args.tag.strip().lstrip("#")
+    with ui.status(f"Loading #{tag}…") as status, _open_client(args) as cl:
+        info = {} if tag.isdigit() else cl.hashtag_detail(tag).get("challengeInfo") or {}
+        challenge = info.get("challenge") or {}
+        tag_id = str(challenge.get("id") or tag)
+        videos = _collect(cl.iter_hashtag_videos(tag_id, amount=args.count), args.count, status, "videos")
+    if args.as_json:
+        _json({"hashtag": info or {"id": tag_id}, "videos": [_video_json(v) for v in videos]})
+        return
+    totals = {**(info.get("stats") or {}), **(info.get("statsV2") or {})}  # V2 has the real post count
+    views, posts = int(totals.get("viewCount") or 0), int(totals.get("videoCount") or 0)
+    note = " · ".join(f"{short(n)} {noun}" for n, noun in ((views, "views"), (posts, "posts")) if n)
+    _list_videos(ui, f"#{clean(challenge.get('title')) or tag}", note, videos,
+                 empty="TikTok returned no videos for this hashtag.")
+
+
+def cmd_fyp(args: argparse.Namespace, ui: UI) -> None:
+    with ui.status("Loading your feed…"), _open_client(args) as cl:
+        videos = cl.fyp(count=args.count)
+    videos = videos[: args.count] if args.count > 0 else videos
+    if args.as_json:
+        _json([_video_json(v) for v in videos])
+        return
+    _list_videos(ui, "For You", plural(len(videos), "video"), videos,
+                 empty="TikTok returned an empty feed. Try again in a moment.")
+
+
+def cmd_inbox(args: argparse.Namespace, ui: UI) -> None:
+    own_id = ""
+    with ui.status("Loading messages…"), _open_client(args) as cl:
+        if not cl.http.is_logged_in:
+            raise exceptions.AuthError("Not logged in")
+        resp = cl.direct_inbox(limit=args.limit)
+        if not args.as_json:
+            try:
+                account = cl.account_info().get("data") or {}
+                own_id = str(account.get("user_id_str") or account.get("user_id") or "")
+            except exceptions.TikTokError:
+                pass  # only used to label your own messages
+    messages = sorted((m for page in resp.inboxes for m in page.messages), key=lambda m: m.create_time, reverse=True)
+    messages = messages[: args.limit] if args.limit > 0 else messages
+    if args.as_json:
+        _json({"status_code": resp.status_code, "error_desc": resp.error_desc, "inboxes": len(resp.inboxes),
+               "messages": [{**asdict(m), "text": m.text} for m in messages]})
+        return
+    ui.heading("Inbox", plural(len(messages), "message"))
+    if messages:
+        show_inbox(ui, messages, own_id)
+    else:
+        ui.empty("No messages yet.")
+
+
+def cmd_download(args: argparse.Namespace, ui: UI) -> None:
+    with ui.status("Finding video…") as status, _open_client(args) as cl:
+        video = cl.video_info(args.target)
+        if video.is_photo:
+            raise CLIError("That post is a photo carousel, not a video.", f"Save it with: tiktokrapi photo {video.id}")
+        status.update(f"Downloading from {_handle(video.author)}…")
+        path = cl.video_download(video.id, folder=args.out, video=video)
+    if not ui.tty:
+        print(path)
+        return
+    show_saved(ui, str(path), file_size(path.stat().st_size),
+               [ui.accent(_handle(video.author)), *map(ui.dim, _media_facts(video))], _caption(video))
+
+
+def cmd_photo(args: argparse.Namespace, ui: UI) -> None:
+    with ui.status("Finding post…") as status, _open_client(args) as cl:
+        post = cl.video_info(args.target)
+        if not post.is_photo:
+            raise CLIError("That post is a video, not a photo carousel.", f"Save it with: tiktokrapi download {post.id}")
+        status.update(f"Downloading {plural(len(post.images), 'photo')}…")
+        paths = cl.photo_download(post.id, folder=args.out, include_audio=args.audio, video=post)
+    if not ui.tty:
+        print("\n".join(map(str, paths)))
+        return
+    photos = [p for p in paths if p.suffix != ".mp3"]
+    contents = plural(len(photos), "photo") + (" and the sound" if len(photos) < len(paths) else "")
+    show_saved(ui, f"{paths[0].parent}/", file_size(sum(p.stat().st_size for p in paths)),
+               [ui.accent(_handle(post.author)), ui.dim(contents)], _caption(post))
+
+
+def cmd_music(args: argparse.Namespace, ui: UI) -> None:
+    with ui.status("Finding sound…") as status, _open_client(args) as cl:
+        sound = cl.music_info(args.music_id)
+        status.update("Downloading sound…")
+        path = cl.music_download(sound.id, folder=args.out, music=sound)
+    if not ui.tty:
+        print(path)
+        return
+    show_saved(ui, str(path), file_size(path.stat().st_size),
+               [clean(sound.title), ui.dim(clean(sound.author_name)), ui.dim(duration(sound.duration))])
+
+
+def cmd_transcript(args: argparse.Namespace, ui: UI) -> None:
+    with ui.status("Loading transcript…"), _open_client(args) as cl:
+        video = cl.video_info(args.target)
+        if not (video.video and video.video.subtitles):
+            raise CLIError("This post has no subtitles, so there is no transcript.")
+        language, vtt = cl.video_subtitles(video.id, language=args.lang, video=video)
+    if args.vtt:
+        print(vtt)
+    elif not ui.tty:
+        print(parse_webvtt_transcript(vtt))
+    else:
+        ui.heading("Transcript", _handle(video.author), clean(language))
+        ui.paragraph(clean(parse_webvtt_transcript(vtt)))
+
+
+# --- login ----------------------------------------------------------------------------------
+
+
+def _ask(prompt: str, *, secret: bool = False) -> str:
+    try:
+        return (getpass.getpass(prompt) if secret else input(prompt)).strip()
+    except EOFError:
+        raise CLIError("This login method needs you to type something, but there is no terminal.",
+                       "See the options with: tiktokrapi login --help") from None
+
+
+def _choose_login(ui: UI) -> str:
+    print(ui.bold("Log in to TikTok"))
+    print()
+    for i, (_, label, about) in enumerate(LOGIN_METHODS, 1):
+        print(f"  {ui.accent(str(i))}  {label:<12}{ui.dim(about)}")
+    print()
+    names = [name for name, _, _ in LOGIN_METHODS]
+    while True:
+        answer = _ask(f"Choose 1–{len(names)} [1]: ").lower()
+        answer = LOGIN_ALIASES.get(answer, answer)
+        if answer in names:
+            return answer
+        if answer in {str(i) for i in range(1, len(names) + 1)}:
+            return names[int(answer) - 1]
+        print(ui.warn(f"Type a number from 1 to {len(names)}, or press Enter for the QR code."))
+
+
+def _finish_login(cl: Client, path: str, ui: UI, status: Status) -> None:
+    status.update("Saving session…")
+    saved = cl.dump_settings(path)
+    try:
+        name = clean((cl.account_info().get("data") or {}).get("username"))
+    except (exceptions.TikTokError, CurlError):
+        name = ""  # the login worked; only the name is missing
+    who = f" as {ui.accent('@' + name)}" if name else ""
+    status.print(f"{ui.good('✓')} Logged in{who}")
+    status.print(ui.dim(f"  Session saved to {saved}. Keep this file private: it gives access to your account."))
+
+
+def _login_qr(args: argparse.Namespace, ui: UI, path: str) -> None:
+    qr_out, no_open = getattr(args, "qr_out", None), getattr(args, "no_open", False)
+    messages = {
+        "new": "Waiting for you to scan…",
+        "scanned": "Scanned. Now tap Confirm on your phone…",
+        "confirmed": "Confirmed. Finishing login…",
+    }
+
+    with ui.status("Getting a QR code…") as status, Client(proxy=args.proxy) as cl:
+        def on_qr(qr: Any) -> None:
+            modules = qr_modules(qr.qrcode_png) if ui.color else None
+            size = shutil.get_terminal_size()
+            drawn = bool(modules) and len(modules) + 4 <= size.columns and (len(modules) + 5) // 2 + 3 <= size.lines
+            if drawn:
+                status.print(f"{render_qr(modules)}\n\nScan this code with the TikTok app on your phone.")
+            if qr_out or not drawn:
+                image = qr.save_png(qr_out or DEFAULT_QR_FILE)
+                status.print(f"QR code saved to {image}. Scan it with the TikTok app on your phone.")
+                if not drawn and not no_open and platform.system() == "Darwin":
+                    subprocess.run(["open", str(image)], check=False)
+            status.update(messages["new"])
+
+        def on_status(state: str) -> None:
+            message = messages.get(state)
+            if message and message != status.message:
+                status.update(message)
+                if not ui.status_line:
+                    status.print(message)
+
+        cl.login_qr(on_qr=on_qr, on_status=on_status, timeout=getattr(args, "timeout", 180.0))
+        _finish_login(cl, path, ui, status)
+
+
+def _login_password(args: argparse.Namespace, ui: UI, path: str) -> None:
+    user = getattr(args, "username", None) or _ask("Email or username: ")
+    password = _ask("Password: ", secret=True)
+    if not user or not password:
+        raise CLIError("Both a username and a password are needed.")
+    print(ui.dim("Logging in…"), flush=True)  # no spinner: this step may ask for a code
+    with Client(proxy=args.proxy) as cl:
+        cl.login(user, password, method=getattr(args, "method", "auto"),
+                 verification_code_handler=lambda _: _ask("Code from your email: "))
+        with ui.status("Saving session…") as status:
+            _finish_login(cl, path, ui, status)
+
+
+def _login_email(args: argparse.Namespace, ui: UI, path: str) -> None:
+    email = getattr(args, "email", None) or _ask("Email address: ")
+    if not email:
+        raise CLIError("An email address is needed.")
+    print(ui.dim("Sending a code…"), flush=True)
+    with Client(proxy=args.proxy) as cl:
+        cl.login_email_code(email, code_handler=lambda to: _ask(f"6-digit code sent to {to}: "))
+        with ui.status("Saving session…") as status:
+            _finish_login(cl, path, ui, status)
+
+
+def _login_session(args: argparse.Namespace, ui: UI, path: str) -> None:
+    sessionid = getattr(args, "sessionid", None) or _ask("sessionid cookie (hidden as you type): ", secret=True)
+    if not sessionid:
+        raise CLIError("A sessionid is needed.", "Copy the sessionid cookie from tiktok.com in your browser.")
+    with ui.status("Checking session…") as status, Client(proxy=args.proxy) as cl:
+        cl.login_by_sessionid(sessionid)
+        _finish_login(cl, path, ui, status)
+
+
+def _login_cdp(args: argparse.Namespace, ui: UI, path: str) -> None:
+    url = getattr(args, "cdp_url", "http://127.0.0.1:9222")
+    with ui.status("Reading the session from your browser…") as status, \
+            Client.from_cdp(url, save_settings=path, proxy=args.proxy) as cl:
+        _finish_login(cl, path, ui, status)
+
+
+LOGIN_HANDLERS = {"qr": _login_qr, "password": _login_password, "email": _login_email,
+                  "session": _login_session, "cdp": _login_cdp}
+
+
+def cmd_login(args: argparse.Namespace, ui: UI) -> None:
+    method = args.login_method or _choose_login(ui)
+    LOGIN_HANDLERS[method](args, ui, getattr(args, "save", None) or args.settings)
+
+
+# --- parser and help ------------------------------------------------------------------------
+
+
+class _Parser(argparse.ArgumentParser):
+    """argparse with short errors that suggest a fix."""
+
+    def error(self, message: str) -> NoReturn:
+        hint = f"See: {self.prog} --help"
+        wrong = re.match(r"argument (?!-)[^:]*: invalid choice: '([^']*)'", message)
+        if wrong:
+            subs = next(a for a in self._actions if isinstance(a, argparse._SubParsersAction))
+            close = difflib.get_close_matches(wrong[1], subs.choices, n=1)
+            message = f"There is no '{wrong[1]}' command."
+            hint = f"Did you mean: {self.prog} {close[0]}" if close else hint
+        elif message.startswith("the following arguments are required: "):
+            message = f"Missing {message.partition(': ')[2]}."
+        _print_error(message, hint, no_color="--no-color" in sys.argv)
+        self.exit(2)
+
+
+class _RootParser(_Parser):
+    def format_help(self) -> str:
+        ui = UI.detect()
+        lines = ["TikTok from your terminal.", "", f"{ui.bold('Usage')}  tiktokrapi <command> [options]"]
+        for group, commands in COMMANDS.items():
+            lines += ["", ui.bold(group)]
+            lines += [f"  {f'{name} {arguments}':<21}{ui.dim(about)}" for name, arguments, about in commands]
+        lines += ["", ui.bold("Options for every command")]
+        for flag, about in (
+            ("--settings <file>", f"Session file to use (default: {DEFAULT_SETTINGS})"),
+            ("--proxy <url>", "Send requests through a proxy"),
+            ("--no-color", "Plain text output"),
+            ("--debug", "Show full error details"),
+            ("--version", "Show the version"),
+        ):
+            lines.append(f"  {flag:<21}{ui.dim(about)}")
+        lines += ["", ui.bold("Examples"), *(f"  {e}" for e in EXAMPLES), "",
+                  "<link> can be a full link, a vm.tiktok.com short link, or a post ID.",
+                  "Run tiktokrapi <command> --help for the options of one command.", ""]
+        return "\n".join(lines)
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="tiktokrapi",
-        description="Modern instagrapi-style TikTok web API CLI.",
-    )
-    parser.add_argument("--settings", default="settings.json", help="Path to settings.json (default: settings.json)")
-    parser.add_argument("--proxy", default=None, help="Optional HTTP(S) proxy URL")
-    parser.add_argument("--no-color", action="store_true", help="Disable ANSI color output")
+    def add_shared(p: argparse.ArgumentParser, *, root: bool = False) -> None:
+        # Accepted before or after the command; only the root parser sets the defaults.
+        group = p.add_argument_group("options for every command")
+        hide = argparse.SUPPRESS
+        group.add_argument("--settings", metavar="file", default=DEFAULT_SETTINGS if root else hide,
+                           help=f"session file to use (default: {DEFAULT_SETTINGS})")
+        group.add_argument("--proxy", metavar="url", default=None if root else hide,
+                           help="send requests through a proxy")
+        group.add_argument("--no-color", action="store_true", default=False if root else hide,
+                           help="plain text output")
+        group.add_argument("--debug", action="store_true", default=False if root else hide,
+                           help="show full error details")
 
-    sub = parser.add_subparsers(dest="command", required=True)
+    parser = _RootParser(prog="tiktokrapi")
+    add_shared(parser, root=True)
+    parser.add_argument("--version", action="version", version=f"tiktokrapi {__version__}")
+    sub = parser.add_subparsers(dest="command", metavar="command", parser_class=_Parser)
 
-    p_login = sub.add_parser(
-        "login",
-        help="Log into TikTok (interactive picker, or: login qr|password|email|session|cdp)",
-    )
-    p_login.add_argument(
-        "--save",
-        default=None,
-        help="Path to save session settings JSON (defaults to --settings / settings.json)",
-    )
-    login_sub = p_login.add_subparsers(dest="login_method", required=False)
+    def command(name: str, run: Callable[[argparse.Namespace, UI], None], *, link: str = "",
+                json_out: bool = False, out: bool = False) -> argparse.ArgumentParser:
+        p = sub.add_parser(name, description=f"{SUMMARIES[name]}.")
+        p.set_defaults(run=run)
+        if link:
+            p.add_argument("target", metavar="link", help=link)
+        if json_out:
+            p.add_argument("--json", action="store_true", dest="as_json", help="print the raw data as JSON")
+        if out:
+            p.add_argument("--out", metavar="folder", default=".", help="where to save (default: this folder)")
+        add_shared(p)
+        return p
 
-    p_l_qr = login_sub.add_parser("qr", help="Pure-HTTP QR-code login (recommended)")
-    p_l_qr.add_argument("--qr-out", default="tiktok_login_qr.png", help="Where to save QR PNG")
-    p_l_qr.add_argument("--no-open", action="store_true", help="Do not auto-open the QR PNG")
-    p_l_qr.add_argument("--timeout", type=float, default=180.0, help="Poll timeout in seconds")
-    p_l_qr.add_argument("--save", dest="save_sub", default=None, help="Path to save settings JSON")
+    any_post = "post link, vm.tiktok.com short link, or post ID"
 
-    p_l_pw = login_sub.add_parser("password", help="Username/email + password login")
-    p_l_pw.add_argument("username", nargs="?", default=None, help="Email or username (prompts if omitted)")
-    p_l_pw.add_argument(
-        "--method",
-        choices=("auto", "http", "browser"),
-        default="auto",
-        help="Login transport: auto (HTTP with browser fallback), http, or browser",
-    )
-    p_l_pw.add_argument("--save", dest="save_sub", default=None, help="Path to save settings JSON")
+    p = command("user", cmd_user, json_out=True)
+    p.add_argument("username", metavar="name", help="TikTok username, with or without @")
+    p.add_argument("--posts", type=int, metavar="n", default=0, help="also show the n newest posts")
 
-    p_l_email = login_sub.add_parser("email", help="Passwordless email verification-code login")
-    p_l_email.add_argument("email", nargs="?", default=None, help="Email address (prompts if omitted)")
-    p_l_email.add_argument("--save", dest="save_sub", default=None, help="Path to save settings JSON")
+    command("video", cmd_video, link=any_post, json_out=True)
 
-    p_l_sid = login_sub.add_parser("session", help="Authenticate using an existing sessionid cookie")
-    p_l_sid.add_argument("sessionid", nargs="?", default=None, help="sessionid cookie (prompts masked if omitted)")
-    p_l_sid.add_argument("--save", dest="save_sub", default=None, help="Path to save settings JSON")
+    p = command("comments", cmd_comments, link=any_post, json_out=True)
+    p.add_argument("--count", type=int, metavar="n", default=20, help="how many comments to load (default: 20)")
+    p.add_argument("--replies", action="store_true", help="include the first replies to each comment")
 
-    p_l_cdp = login_sub.add_parser("cdp", help="Import cookies from a running Chrome/Brave CDP session")
-    p_l_cdp.add_argument("--cdp-url", default="http://127.0.0.1:9222", help="Chrome/Brave remote debugging URL")
-    p_l_cdp.add_argument("--save", dest="save_sub", default=None, help="Path to save settings JSON")
+    p = command("search", cmd_search, json_out=True)
+    p.add_argument("keyword", metavar="words", help="what to search for; quote more than one word")
+    p.add_argument("--users", action="store_true", help="search accounts instead of videos")
+    p.add_argument("--count", type=int, metavar="n", default=10, help="how many results to load (default: 10)")
 
-    p_qr = sub.add_parser("login-qr", help="Alias for `tiktokrapi login qr`")
-    p_qr.add_argument("--qr-out", default="tiktok_login_qr.png", help="Where to save QR PNG")
-    p_qr.add_argument("--no-open", action="store_true", help="Do not auto-open the QR PNG")
-    p_qr.add_argument("--timeout", type=float, default=180.0, help="Poll timeout in seconds")
+    p = command("hashtag", cmd_hashtag, json_out=True)
+    p.add_argument("tag", help="hashtag, with or without #")
+    p.add_argument("--count", type=int, metavar="n", default=10, help="how many videos to load (default: 10)")
 
-    p_me = sub.add_parser("me", help="Show logged-in account profile")
-    p_me.add_argument("--json", action="store_true", dest="as_json", help="Output structured JSON")
+    p = command("fyp", cmd_fyp, json_out=True)
+    p.add_argument("--count", type=int, metavar="n", default=10, help="how many videos to load (default: 10)")
 
-    p_user = sub.add_parser("user", help="Fetch user profile by @username")
-    p_user.add_argument("username", help="TikTok handle (with or without @)")
-    p_user.add_argument("--posts", type=int, default=0, help="Also list N latest videos (newest first)")
-    p_user.add_argument("--json", action="store_true", dest="as_json", help="Output structured JSON")
+    command("download", cmd_download, link=any_post, out=True)
+    p = command("photo", cmd_photo, link=any_post, out=True)
+    p.add_argument("--audio", action="store_true", help="also save the sound as MP3")
+    p = command("music", cmd_music, out=True)
+    p.add_argument("music_id", metavar="id", help="sound ID, shown by: tiktokrapi video <link>")
+    p = command("transcript", cmd_transcript, link=any_post)
+    p.add_argument("--lang", metavar="code", default=None, help="preferred language, such as eng")
+    p.add_argument("--vtt", action="store_true", help="keep the timestamps (WebVTT format)")
 
-    p_vid = sub.add_parser("video", help="Show detailed metadata for a TikTok video or photo post")
-    p_vid.add_argument("target", help="Video ID, full URL, or vm.tiktok.com short link")
-    p_vid.add_argument("--json", action="store_true", dest="as_json", help="Output structured JSON")
+    command("me", cmd_me, json_out=True)
+    p = command("inbox", cmd_inbox, json_out=True)
+    p.add_argument("--limit", type=int, metavar="n", default=20, help="how many messages to load (default: 20)")
 
-    p_cmts = sub.add_parser("comments", help="List comments on a TikTok video")
-    p_cmts.add_argument("target", help="Video ID, full URL, or vm.tiktok.com short link")
-    p_cmts.add_argument("--count", type=int, default=20, help="Number of comments to fetch")
-    p_cmts.add_argument("--replies", action="store_true", help="Also fetch top replies per comment")
-    p_cmts.add_argument("--json", action="store_true", dest="as_json", help="Output structured JSON")
+    def add_save(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--save", metavar="file", default=argparse.SUPPRESS,
+                       help="where to save the session (default: the --settings file)")
 
-    p_tag = sub.add_parser("hashtag", help="List videos under a #hashtag")
-    p_tag.add_argument("tag", help="Hashtag name (with or without #) or challenge ID")
-    p_tag.add_argument("--count", type=int, default=10, help="Number of videos")
-    p_tag.add_argument("--json", action="store_true", dest="as_json", help="Output structured JSON")
+    def add_qr_options(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--qr-out", metavar="file", default=None, help="also save the QR code as a PNG")
+        p.add_argument("--no-open", action="store_true",
+                       help="do not open the PNG when the code cannot be drawn in the terminal")
+        p.add_argument("--timeout", type=float, metavar="seconds", default=180.0,
+                       help="how long to wait for the scan (default: 180)")
 
-    p_fyp = sub.add_parser("fyp", help="Browse the For You feed")
-    p_fyp.add_argument("--count", type=int, default=10, help="Number of videos")
-    p_fyp.add_argument("--json", action="store_true", dest="as_json", help="Output structured JSON")
+    login = command("login", cmd_login)
+    add_save(login)
+    methods = login.add_subparsers(dest="login_method", metavar="method", title="methods",
+                                   parser_class=_Parser)
+    login_parsers = {name: methods.add_parser(name, help=f"{label}: {about}", description=f"{label}: {about}.")
+                     for name, label, about in LOGIN_METHODS}
+    for p in login_parsers.values():
+        add_save(p)
+        add_shared(p)
+    add_qr_options(login_parsers["qr"])
+    login_parsers["password"].add_argument("username", nargs="?", help="asked for if left out")
+    login_parsers["password"].add_argument("--method", choices=("auto", "http", "browser"), default="auto",
+                                           help="auto tries HTTP first, then a browser window")
+    login_parsers["email"].add_argument("email", nargs="?", help="asked for if left out")
+    login_parsers["session"].add_argument("sessionid", nargs="?", help="asked for, hidden, if left out")
+    login_parsers["cdp"].add_argument("--cdp-url", metavar="url", default="http://127.0.0.1:9222",
+                                      help="browser debugging address (default: http://127.0.0.1:9222)")
 
-    p_inbox = sub.add_parser("inbox", help="List recent direct messages (requires login)")
-    p_inbox.add_argument("--limit", type=int, default=20, help="Maximum messages to display")
-    p_inbox.add_argument("--json", action="store_true", dest="as_json", help="Output structured JSON")
-
-    p_dl = sub.add_parser("download", help="Download a TikTok video MP4 by ID or URL")
-    p_dl.add_argument("target", help="Video ID, full URL, or vm.tiktok.com short link")
-    p_dl.add_argument("--out", default=".", help="Output directory")
-
-    p_photo = sub.add_parser("photo", help="Download all slides of a TikTok photo-carousel post")
-    p_photo.add_argument("target", help="Post ID or URL")
-    p_photo.add_argument("--out", default=".", help="Output directory")
-    p_photo.add_argument("--audio", action="store_true", help="Also download the post sound MP3")
-
-    p_sub = sub.add_parser("transcript", help="Print spoken transcript (WebVTT stripped) for a video")
-    p_sub.add_argument("target", help="Video ID or URL")
-    p_sub.add_argument("--lang", default=None, help="Preferred language prefix (e.g. eng)")
-    p_sub.add_argument("--vtt", action="store_true", help="Print raw WebVTT instead of plain text")
-
-    p_mus = sub.add_parser("music", help="Download a TikTok sound MP3 by music ID")
-    p_mus.add_argument("music_id", help="Numeric TikTok music ID")
-    p_mus.add_argument("--out", default=".", help="Output directory")
-
-    p_search = sub.add_parser("search", help="Search TikTok videos or users")
-    p_search.add_argument("keyword", help="Search query")
-    p_search.add_argument("--users", action="store_true", help="Search users instead of videos")
-    p_search.add_argument("--count", type=int, default=10, help="Number of results")
-    p_search.add_argument("--json", action="store_true", dest="as_json", help="Output structured JSON")
-
+    alias = sub.add_parser("login-qr", description="Same as: tiktokrapi login qr")
+    alias.set_defaults(run=cmd_login, login_method="qr")
+    add_save(alias)
+    add_qr_options(alias)
+    add_shared(alias)
     return parser
 
 
-def _prompt_login_method(settings_path: str, style: _Style, width: int) -> str:
-    print(
-        _format_header("Login", f"session saves automatically to {settings_path}", style, width),
-        flush=True,
-    )
-    for num, name, desc, badge in _LOGIN_MENU:
-        tag = f"  {style.bold_green(f'[{badge}]')}" if badge else ""
-        print(f"  {style.bold(num + '.')} {style.bold_cyan(f'{name:<9}')} {desc}{tag}", flush=True)
-    print()
-    while True:
-        raw = input("Choose method [1-5, default 1]: ").strip().lower()
-        chosen = _LOGIN_CHOICE_MAP.get(raw)
-        if chosen:
-            return chosen
-        print(style.yellow("  Enter a number 1-5 or a method name (qr, password, email, session, cdp)."))
+# --- errors and entry point -----------------------------------------------------------------
 
 
-def _finish_login(cl: Client, settings_path: str, style: _Style) -> None:
-    saved = cl.dump_settings(settings_path)
-    uname = "?"
-    try:
-        info = cl.account_info().get("data") or {}
-        uname = info.get("username") or "?"
-    except Exception:
-        pass
-    print(f"\n{style.bold_green('✓')} Logged in as {style.bold_cyan(f'@{uname}')}")
-    print(f"  {style.dim('Saved session ->')} {saved}")
+def _print_error(message: str, hint: str = "", *, no_color: bool = False) -> None:
+    ui = UI(color=sys.stderr.isatty() and not no_color and not os.environ.get("NO_COLOR"))
+    print(f"{ui.bad('error:')} {message}", file=sys.stderr)
+    if hint:
+        print(ui.dim(hint), file=sys.stderr)
 
 
-def _do_login_qr(
-    *,
-    settings_path: str,
-    proxy: str | None,
-    qr_out: str,
-    no_open: bool,
-    timeout: float,
-    style: _Style,
-    width: int,
-) -> int:
-    print(_format_header("QR Login", "scan with the TikTok mobile app", style, width), flush=True)
-    last_status: list[str | None] = [None]
-
-    with Client(proxy=proxy) as cl:
-        def _on_qr(qr) -> None:
-            p = qr.save_png(qr_out)
-            print(f"  {style.bold('QR file')}  {p}", flush=True)
-            if not no_open and platform.system() == "Darwin":
-                subprocess.run(["open", str(p)], check=False)
-
-        def _on_status(status: str) -> None:
-            if status == last_status[0]:
-                return
-            last_status[0] = status
-            tag, msg = _QR_STATUS_LABELS.get(status, (status, status))
-            badge = (
-                style.bold_green(f"[{tag}]")
-                if status == "confirmed"
-                else style.yellow(f"[{tag}]")
-                if status == "scanned"
-                else style.red(f"[{tag}]")
-                if status in ("expired", "refused")
-                else style.cyan(f"[{tag}]")
-            )
-            print(f"  {badge} {msg}", flush=True)
-
-        cl.login_qr(on_qr=_on_qr, on_status=_on_status, timeout=timeout)
-        _finish_login(cl, settings_path, style)
-    return 0
-
-
-def _do_login_password(
-    *,
-    settings_path: str,
-    proxy: str | None,
-    username: str | None,
-    method: str,
-    style: _Style,
-    width: int,
-) -> int:
-    print(_format_header("Password Login", f"transport: {method}", style, width), flush=True)
-    user = (username or "").strip() or input("Email or username: ").strip()
-    if not user:
-        raise exceptions.LoginError("Username or email is required")
-    pwd = getpass.getpass("Password: ")
-    if not pwd:
-        raise exceptions.LoginError("Password is required")
-
-    with Client(proxy=proxy) as cl:
-        cl.login(
-            user,
-            pwd,
-            method=method,  # type: ignore[arg-type]
-            verification_code_handler=lambda _: input("Verification code (email/2FA): ").strip(),
-        )
-        _finish_login(cl, settings_path, style)
-    return 0
-
-
-def _do_login_email(
-    *,
-    settings_path: str,
-    proxy: str | None,
-    email: str | None,
-    style: _Style,
-    width: int,
-) -> int:
-    print(_format_header("Email Code Login", "passwordless 6-digit code", style, width), flush=True)
-    addr = (email or "").strip() or input("Email address: ").strip()
-    if not addr:
-        raise exceptions.LoginError("Email address is required")
-
-    with Client(proxy=proxy) as cl:
-        cl.login_email_code(
-            addr,
-            code_handler=lambda target: input(f"Enter 6-digit code sent to {target}: ").strip(),
-        )
-        _finish_login(cl, settings_path, style)
-    return 0
-
-
-def _do_login_session(
-    *,
-    settings_path: str,
-    proxy: str | None,
-    sessionid: str | None,
-    style: _Style,
-    width: int,
-) -> int:
-    print(_format_header("Session ID Login", "verify and save sessionid cookie", style, width), flush=True)
-    sid = (sessionid or "").strip() or getpass.getpass("sessionid cookie: ").strip()
-    if not sid:
-        raise exceptions.AuthError("sessionid cannot be empty")
-
-    with Client(proxy=proxy) as cl:
-        cl.login_by_sessionid(sid)
-        _finish_login(cl, settings_path, style)
-    return 0
-
-
-def _do_login_cdp(
-    *,
-    settings_path: str,
-    proxy: str | None,
-    cdp_url: str,
-    style: _Style,
-    width: int,
-) -> int:
-    print(_format_header("Browser CDP Login", cdp_url, style, width), flush=True)
-    with Client.from_cdp(cdp_url, save_settings=settings_path, proxy=proxy) as cl:
-        _finish_login(cl, settings_path, style)
-    return 0
-
-
-def _run(args: argparse.Namespace, style: _Style, width: int) -> int:
-    if args.command == "login-qr":
-        return _do_login_qr(
-            settings_path=args.settings,
-            proxy=args.proxy,
-            qr_out=args.qr_out,
-            no_open=args.no_open,
-            timeout=args.timeout,
-            style=style,
-            width=width,
-        )
-
-    if args.command == "login":
-        save_path = getattr(args, "save_sub", None) or getattr(args, "save", None) or args.settings
-        method = args.login_method or _prompt_login_method(save_path, style, width)
-        if method == "qr":
-            return _do_login_qr(
-                settings_path=save_path,
-                proxy=args.proxy,
-                qr_out=getattr(args, "qr_out", "tiktok_login_qr.png"),
-                no_open=getattr(args, "no_open", False),
-                timeout=getattr(args, "timeout", 180.0),
-                style=style,
-                width=width,
-            )
-        if method == "password":
-            return _do_login_password(
-                settings_path=save_path,
-                proxy=args.proxy,
-                username=getattr(args, "username", None),
-                method=getattr(args, "method", "auto"),
-                style=style,
-                width=width,
-            )
-        if method == "email":
-            return _do_login_email(
-                settings_path=save_path,
-                proxy=args.proxy,
-                email=getattr(args, "email", None),
-                style=style,
-                width=width,
-            )
-        if method == "session":
-            return _do_login_session(
-                settings_path=save_path,
-                proxy=args.proxy,
-                sessionid=getattr(args, "sessionid", None),
-                style=style,
-                width=width,
-            )
-        if method == "cdp":
-            return _do_login_cdp(
-                settings_path=save_path,
-                proxy=args.proxy,
-                cdp_url=getattr(args, "cdp_url", "http://127.0.0.1:9222"),
-                style=style,
-                width=width,
-            )
-        raise exceptions.LoginError(f"Unknown login method: {method}")
-
-    with _open_client(args.settings, args.proxy) as cl:
-        if args.command == "me":
-            me = cl.me()
-            if args.as_json:
-                out = me.model_dump(mode="json")
-                out["url"] = me.url
-                print(json.dumps(out, indent=2))
-            else:
-                print(_format_header("Account", "logged-in profile", style, width))
-                print(_format_user_header(me, style, width))
-
-        elif args.command == "user":
-            u = cl.user_detail(unique_id=args.username)
-            posts: list[Video] = []
-            if args.posts > 0:
-                posts = list(
-                    cl.iter_user_posts(u.sec_uid, amount=args.posts, page_size=min(30, args.posts))
-                )
-            if args.as_json:
-                user_dict = u.model_dump(mode="json")
-                user_dict["url"] = u.url
-                payload = {"user": user_dict, "posts": [_video_to_json_dict(v) for v in posts]}
-                print(json.dumps(payload, indent=2))
-            else:
-                print(_format_user_header(u, style, width))
-                if args.posts > 0:
-                    print()
-                    label = f"{len(posts)} {'post' if len(posts) == 1 else 'posts'} (newest first)"
-                    print(_format_header("Latest posts", label, style, width))
-                    if not posts:
-                        print(style.dim("(no posts returned)"))
-                    else:
-                        idx_w = len(str(len(posts)))
-                        cards = [
-                            _format_video_card(
-                                v, i, index_width=idx_w, show_author=False, style=style, max_width=width
-                            )
-                            for i, v in enumerate(posts, 1)
-                        ]
-                        print("\n\n".join(cards))
-
-        elif args.command == "video":
-            v = cl.video_info(args.target)
-            if args.as_json:
-                print(json.dumps(_video_to_json_dict(v), indent=2))
-            else:
-                print(_format_video_detail(v, style, width))
-
-        elif args.command == "comments":
-            video_id = cl.resolve_video_id(args.target)
-            cmts = list(cl.iter_comments(video_id, amount=args.count))
-            reply_map: dict[str, list[Comment]] = {}
-            if args.replies:
-                for cm in cmts:
-                    if cm.reply_comment_total > 0:
-                        reps, _, _ = cl.comment_replies(video_id, cm.cid, count=3)
-                        reply_map[cm.cid] = reps
-            if args.as_json:
-                payload = [
-                    _comment_to_json_dict(c, reply_map.get(c.cid) if args.replies else None)
-                    for c in cmts
-                ]
-                print(json.dumps(payload, indent=2))
-            else:
-                label = f"{len(cmts)} {'comment' if len(cmts) == 1 else 'comments'} · video {video_id}"
-                print(_format_header("Comments", label, style, width))
-                if not cmts:
-                    print(style.dim("(no comments)"))
-                else:
-                    idx_w = len(str(len(cmts)))
-                    cards = [
-                        _format_comment_card(
-                            c,
-                            i,
-                            index_width=idx_w,
-                            replies=reply_map.get(c.cid),
-                            style=style,
-                            max_width=width,
-                        )
-                        for i, c in enumerate(cmts, 1)
-                    ]
-                    print("\n\n".join(cards))
-
-        elif args.command == "hashtag":
-            clean_tag = args.tag.strip().lstrip("#")
-            detail = cl.hashtag_detail(clean_tag) if not clean_tag.isdigit() else {}
-            ch_info = detail.get("challengeInfo") or {}
-            ch = ch_info.get("challenge") or {}
-            ch_stats = ch_info.get("stats") or {}
-            cid = str(ch.get("id") or clean_tag)
-            title_tag = f"#{ch.get('title') or clean_tag}"
-            vids = list(cl.iter_hashtag_videos(cid, amount=args.count))
-            if args.as_json:
-                print(
-                    json.dumps(
-                        {"hashtag": ch_info or {"id": cid}, "videos": [_video_to_json_dict(v) for v in vids]},
-                        indent=2,
-                    )
-                )
-            else:
-                sub_bits = [f"{len(vids)} {'video' if len(vids) == 1 else 'videos'}"]
-                if ch_stats.get("viewCount"):
-                    sub_bits.append(f"{_fmt_count(int(ch_stats['viewCount']))} total views")
-                if ch_stats.get("videoCount"):
-                    sub_bits.append(f"{_fmt_count(int(ch_stats['videoCount']))} posts")
-                print(_format_header(title_tag, "  ·  ".join(sub_bits), style, width))
-                if not vids:
-                    print(style.dim("(no videos)"))
-                else:
-                    idx_w = len(str(len(vids)))
-                    cards = [
-                        _format_video_card(
-                            v, i, index_width=idx_w, show_author=True, style=style, max_width=width
-                        )
-                        for i, v in enumerate(vids, 1)
-                    ]
-                    print("\n\n".join(cards))
-
-        elif args.command == "fyp":
-            vids = cl.fyp(count=args.count)
-            if args.count > 0:
-                vids = vids[: args.count]
-            if args.as_json:
-                print(json.dumps([_video_to_json_dict(v) for v in vids], indent=2))
-            else:
-                label = f"{len(vids)} {'video' if len(vids) == 1 else 'videos'}"
-                print(_format_header("For You", label, style, width))
-                if not vids:
-                    print(style.dim("(no videos)"))
-                else:
-                    idx_w = len(str(len(vids)))
-                    cards = [
-                        _format_video_card(
-                            v, i, index_width=idx_w, show_author=True, style=style, max_width=width
-                        )
-                        for i, v in enumerate(vids, 1)
-                    ]
-                    print("\n\n".join(cards))
-
-        elif args.command == "inbox":
-            resp = cl.direct_inbox(limit=args.limit)
-            msgs = [m for page in resp.inboxes for m in page.messages]
-            msgs.sort(key=lambda m: m.create_time, reverse=True)
-            if args.limit > 0:
-                msgs = msgs[: args.limit]
-            if args.as_json:
-                payload = {
-                    "status_code": resp.status_code,
-                    "error_desc": resp.error_desc,
-                    "inboxes": len(resp.inboxes),
-                    "messages": [{**asdict(m), "text": m.text} for m in msgs],
-                }
-                print(json.dumps(payload, indent=2))
-            else:
-                label = f"{len(msgs)} {'message' if len(msgs) == 1 else 'messages'} · {len(resp.inboxes)} inboxes"
-                print(_format_header("Direct Inbox", label, style, width))
-                if not msgs:
-                    print(style.dim("(no messages)"))
-                else:
-                    idx_w = len(str(len(msgs)))
-                    cards = [
-                        _format_dm_card(m, i, index_width=idx_w, style=style, max_width=width)
-                        for i, m in enumerate(msgs, 1)
-                    ]
-                    print("\n\n".join(cards))
-
-        elif args.command == "download":
-            v = cl.video_info(args.target)
-            out = cl.video_download(v.id, folder=args.out, video=v)
-            print(_format_download_video(v, out, style, width))
-
-        elif args.command == "photo":
-            v = cl.video_info(args.target)
-            paths = cl.photo_download(v.id, folder=args.out, include_audio=args.audio, video=v)
-            print(_format_download_photo(v, paths, include_audio=args.audio, style=style, width=width))
-
-        elif args.command == "transcript":
-            v = cl.video_info(args.target)
-            lang, vtt = cl.video_subtitles(v.id, language=args.lang, video=v)
-            if args.vtt:
-                print(vtt)
-            else:
-                text = parse_webvtt_transcript(vtt)
-                if _is_tty():
-                    print(_format_header("Transcript", f"@{v.author.unique_id}  ·  {lang}", style, width))
-                    print(textwrap.fill(text, width=min(width, 84)))
-                else:
-                    print(text)
-
-        elif args.command == "music":
-            m = cl.music_info(args.music_id)
-            out = cl.music_download(m.id, folder=args.out, music=m)
-            print(_format_download_music(m, out, style, width))
-
-        elif args.command == "search":
-            if args.users:
-                users, _, _ = cl.search_users_typed(args.keyword, count=args.count)
-                if args.count > 0:
-                    users = users[: args.count]
-                if args.as_json:
-                    print(json.dumps([{**u.model_dump(mode="json"), "url": u.url} for u in users], indent=2))
-                else:
-                    label = f"{len(users)} {'account' if len(users) == 1 else 'accounts'}"
-                    print(_format_header(f'Search users "{args.keyword}"', label, style, width))
-                    if not users:
-                        print(style.dim("(no results)"))
-                    else:
-                        idx_w = len(str(len(users)))
-                        cards = [
-                            _format_user_card(
-                                u, i, index_width=idx_w, style=style, max_width=width
-                            )
-                            for i, u in enumerate(users, 1)
-                        ]
-                        print("\n\n".join(cards))
-            else:
-                vids = list(cl.iter_search_videos(args.keyword, amount=args.count))
-                if args.as_json:
-                    print(json.dumps([_video_to_json_dict(v) for v in vids], indent=2))
-                else:
-                    label = f"{len(vids)} {'video' if len(vids) == 1 else 'videos'}"
-                    print(_format_header(f'Search "{args.keyword}"', label, style, width))
-                    if not vids:
-                        print(style.dim("(no results)"))
-                    else:
-                        idx_w = len(str(len(vids)))
-                        cards = [
-                            _format_video_card(
-                                v, i, index_width=idx_w, show_author=True, style=style, max_width=width
-                            )
-                            for i, v in enumerate(vids, 1)
-                        ]
-                        print("\n\n".join(cards))
-    return 0
+def _explain(exc: Exception, args: argparse.Namespace) -> tuple[str, str]:
+    """Turn an exception into what happened and what to do next."""
+    text = clean(str(exc))
+    logging_in = args.run is cmd_login
+    if isinstance(exc, CLIError):
+        return text, exc.hint
+    if isinstance(exc, CurlError):
+        return "Could not reach TikTok.", "Check your internet connection" + (" and the --proxy address." if args.proxy else ".")
+    if isinstance(exc, (exceptions.SignatureError, exceptions.RateLimited)):
+        return ("TikTok did not answer this request, usually because it is limiting your connection.",
+                "Wait a few minutes and try again, or use another connection with --proxy.")
+    if isinstance(exc, exceptions.LoginRateLimited):
+        return "TikTok is blocking password logins for now.", "Log in without a password: tiktokrapi login qr"
+    if isinstance(exc, exceptions.LoginError) and "QR login" in text:
+        reason = {"expired": "The QR code expired.", "refuse": "The login was declined on your phone."}
+        return reason.get(exc.code, "Nobody scanned the QR code in time."), "Get a new code: tiktokrapi login qr"
+    if isinstance(exc, exceptions.AuthError) and not logging_in:
+        if text.startswith("Not logged in"):
+            return "You are not logged in.", "Log in with: tiktokrapi login"
+        if Path(args.settings).exists():
+            return "TikTok refused this request.", "Your session may have expired. Log in again: tiktokrapi login"
+        return ("TikTok refused this request.",
+                "It may need an account (tiktokrapi login), or TikTok may be limiting your connection.")
+    if isinstance(exc, exceptions.SignerError) and "did not start" in text:
+        return ("The request signer could not start.",
+                "It needs Node.js 20.19 or newer and the signer files described in the README.")
+    if isinstance(exc, ValueError) and "video ID" in text:
+        return f"{getattr(args, 'target', 'That')!r} is not a TikTok link or post ID.", ""
+    return text or type(exc).__name__, ""
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
-    style = _Style(enabled=_use_color(args.no_color))
-    width = _term_width()
     try:
-        return _run(args, style, width)
+        if args.command:
+            args.run(args, UI.detect(no_color=args.no_color))
+        else:
+            parser.print_help()
+        sys.stdout.flush()
+        return 0
     except (KeyboardInterrupt, EOFError):
         print("\nCancelled.", file=sys.stderr)
         return 130
-    except exceptions.TikTokError as exc:
-        err_style = _Style(enabled=not args.no_color and os.environ.get("NO_COLOR") is None and sys.stderr.isatty())
-        print(f"{err_style.red('error:')} {exc}", file=sys.stderr)
+    except BrokenPipeError:  # the reader closed early, as in `tiktokrapi search cats | head`
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 0
+    except (CLIError, exceptions.TikTokError, CurlError, OSError, ValueError) as exc:
+        if args.debug:
+            raise
+        _print_error(*_explain(exc, args), no_color=args.no_color)
         return 1
 
 
