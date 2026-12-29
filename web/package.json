@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "next dev -H 127.0.0.1",
     "build": "next build && node scripts/publish.mjs",
+    "build:demo": "NEXT_PUBLIC_DEMO=1 next build && cp -R demo out-demo/examples",
     "lint": "tsc --noEmit"
   },
   "dependencies": {

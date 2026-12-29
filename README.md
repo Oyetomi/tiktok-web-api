@@ -16,7 +16,7 @@ Web API automation is fragile: TikTok can change endpoints, signatures, and rate
 
 [![The creator report for @duolingo in the web app: typical views, breakouts, a chart of every post, and the covers of the posts that took off](docs/app-creator.webp)](#web-app)
 
-<p align="center"><em><code>tiktokrapi app</code>: creator reports and LIVE in your browser, with no login. <a href="#web-app">More about the web app</a></em></p>
+<p align="center"><em><code>tiktokrapi app</code>: creator reports and LIVE in your browser, with no login. <a href="https://oyetomi.github.io/tiktok-web-api/"><b>Try the demo</b></a> or <a href="#web-app">read more</a>.</em></p>
 
 ## Features
 
@@ -433,9 +433,9 @@ When the connection drops, it is reopened and the messages you missed are fetche
 tiktokrapi app
 ```
 
-This opens a page in your browser. It runs on your own computer, and nothing else has to be installed.
+This opens a page in your browser. It runs on your own computer, and nothing else has to be installed. To look around first, [try the demo](https://oyetomi.github.io/tiktok-web-api/): it's the same app with saved examples.
 
-* **Creators:** type a username to see how their latest 60 posts did. It shows the posts that took off, how people reacted, when the creator posts, and which times, lengths, sounds, and hashtags go with more views. You can put two creators side by side, or save a report as a picture.
+* **Creators:** type a username to see how their latest 60 posts did. It starts with what stands out, in a few sentences, then shows the posts that took off, how people reacted, when the creator posts, and which times, lengths, sounds, and hashtags go with more views. You can put two creators side by side, or save a report as a picture.
 * **LIVE:** type a username to follow a LIVE, with viewers, chat, and gifts on one timeline.
 
 ![The LIVE screen: viewers, chat, and gifts on one timeline, with the chat and top gifters below](docs/app-live.webp)
@@ -954,6 +954,8 @@ cd web
 npm install
 npm run build
 ```
+
+`npm run build:demo` builds [the demo](https://oyetomi.github.io/tiktok-web-api/) into `web/out-demo/`. It uses the saved examples in `web/demo/` and never contacts TikTok. Every push to `main` that changes `web/` publishes it.
 
 Issues and pull requests are welcome. When reporting a bug, include the method you called and the full exception, and remove any cookies, tokens, or account details first.
 

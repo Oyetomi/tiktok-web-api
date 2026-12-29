@@ -4,6 +4,7 @@ import { MoonIcon, SunIcon } from "@phosphor-icons/react";
 import { useTheme } from "next-themes";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
+import { DEMO } from "@/lib/demo";
 
 const SLOT = "status-slot";
 const never = () => () => {};
@@ -22,8 +23,8 @@ export function StatusBar() {
   const dark = !useInBrowser() || resolvedTheme !== "light";
   return (
     <footer className="flex h-7 shrink-0 items-center gap-3 border-t bg-panel px-3 text-xs text-muted-foreground">
-      <span className="flex items-center gap-2 whitespace-nowrap" title="This app runs on your computer, reads public data, and never uses your login.">
-        <span className="size-1.5 rounded-full bg-ok" /> On this computer
+      <span className="flex items-center gap-2 whitespace-nowrap" title={DEMO ? "This demo never contacts TikTok." : "This app runs on your computer, reads public data, and never uses your login."}>
+        <span className="size-1.5 rounded-full bg-ok" /> {DEMO ? "Saved examples" : "On this computer"}
       </span>
       <span id={SLOT} className="flex min-w-0 items-center gap-3 truncate border-l pl-3 empty:hidden" />
       <button type="button" onClick={() => setTheme(dark ? "light" : "dark")} className="ml-auto flex items-center gap-1.5 rounded-[4px] outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">

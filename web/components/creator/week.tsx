@@ -3,7 +3,9 @@
 import { useMemo, useState } from "react";
 import { Picture } from "@/components/parts";
 import type { Post } from "@/lib/api";
+import { ZONE } from "@/lib/demo";
 import { plural } from "@/lib/format";
+import { clock, usualHours } from "@/lib/habit";
 import { useWidth } from "@/lib/use-width";
 import { cn } from "@/lib/utils";
 
@@ -11,18 +13,6 @@ const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"
 const LEFT = 36;
 const ROW = 34;
 const PITCH = 8; // a dot and the space around it
-const clock = (h: number) => `${String(h % 24).padStart(2, "0")}:00`;
-
-/** The shortest stretch of the day that holds 8 in 10 posts, unless that's most of the day. */
-function usualHours(posts: Post[]): { from: number; to: number } | null {
-  const perHour = Array.from({ length: 24 }, (_, h) => posts.filter((p) => p.hour === h).length);
-  for (let size = 1; size <= 14; size++) {
-    const sums = perHour.map((_, from) => Array.from({ length: size }, (_, n) => perHour[(from + n) % 24]).reduce((a, b) => a + b, 0));
-    const most = Math.max(...sums);
-    if (most >= posts.length * 0.8) return { from: sums.indexOf(most), to: (sums.indexOf(most) + size) % 24 };
-  }
-  return null;
-}
 
 /** Their week, with one dot for every post. */
 export function Week({ posts }: { posts: Post[] }) {
@@ -60,10 +50,10 @@ export function Week({ posts }: { posts: Post[] }) {
             <span className="font-medium text-foreground">
               {clock(habit.from)} and {clock(habit.to)}
             </span>
-            . Times are in your time zone.
+            . Times are in {ZONE}.
           </p>
         ) : (
-          <p>They post around the clock. Times are in your time zone.</p>
+          <p>They post around the clock. Times are in {ZONE}.</p>
         )}
         <span className="flex gap-4 text-xs sm:ml-auto">
           <span className="inline-flex items-center gap-1.5">

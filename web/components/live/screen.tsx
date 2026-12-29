@@ -11,6 +11,7 @@ import { StatusSlot } from "@/components/status-bar";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { followLive } from "@/lib/api";
 import { compact, fmtInt, plural, span } from "@/lib/format";
+import { DEMO, EXAMPLE_LIVE } from "@/lib/demo";
 import { useRecent } from "@/lib/recent";
 import { cn } from "@/lib/utils";
 import { Chat } from "./chat";
@@ -19,7 +20,7 @@ import { EMPTY, reduce } from "./state";
 import { Timeline } from "./timeline";
 
 export function LiveScreen() {
-  const name = useSearchParams().get("u") ?? "";
+  const name = useSearchParams().get("u") ?? (DEMO ? EXAMPLE_LIVE : "");
   return name ? <Room key={name} name={name} /> : <Start />;
 }
 
@@ -62,7 +63,7 @@ function Room({ name }: { name: string }) {
   useEffect(() => {
     if (stopped) return;
     send({ type: "reset" });
-    return followLive(name, (items) => send({ type: "items", items, at: Date.now() }));
+    return followLive(name, (items, at = Date.now()) => send({ type: "items", items, at }));
   }, [name, run, stopped]);
   useEffect(() => {
     if (over) return;
@@ -84,10 +85,12 @@ function Room({ name }: { name: string }) {
         <span role="status" className={cn("mr-1 flex items-center gap-1.5 text-xs", on ? "text-foreground" : "text-muted-foreground")}>
           <span className={cn("size-1.5 rounded-full", on ? "bg-ok" : over ? "bg-faint" : "animate-pulse bg-gold")} /> {state}
         </span>
-        <a href={`https://www.tiktok.com/@${name}/live`} target="_blank" rel="noreferrer" className={cn(buttonVariants({ variant: "outline", size: "sm" }))}>
-          <span className="max-sm:hidden">Watch on TikTok</span>
-          <span className="sm:hidden">TikTok</span> <ArrowUpRightIcon />
-        </a>
+        {!DEMO && (
+          <a href={`https://www.tiktok.com/@${name}/live`} target="_blank" rel="noreferrer" className={cn(buttonVariants({ variant: "outline", size: "sm" }))}>
+            <span className="max-sm:hidden">Watch on TikTok</span>
+            <span className="sm:hidden">TikTok</span> <ArrowUpRightIcon />
+          </a>
+        )}
         {over ? (
           <Button size="sm" onClick={again}>
             Join again

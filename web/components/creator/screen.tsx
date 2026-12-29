@@ -7,15 +7,16 @@ import { useEffect, useState } from "react";
 import { Header, Page, Trouble } from "@/components/parts";
 import { NameForm } from "@/components/name-form";
 import { StatusSlot } from "@/components/status-bar";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { type Problem, type Report, getReport } from "@/lib/api";
-import { plural, timeAgo } from "@/lib/format";
+import { DEMO, EXAMPLES } from "@/lib/demo";
+import { day, plural, timeAgo } from "@/lib/format";
 import { remember } from "@/lib/recent";
 import { Compare } from "./compare";
 import { ReportView } from "./report-view";
 import { ShareDialog } from "./share";
 
-const EXAMPLES = ["duolingo", "ryanair", "nasa", "nba"];
+const TRY = ["duolingo", "ryanair", "nasa", "nba"];
 
 type Load = { key: string; reports?: Report[]; problem?: Problem };
 
@@ -44,7 +45,7 @@ function useReports(names: string[]) {
 export function CreatorScreen() {
   const params = useSearchParams();
   const router = useRouter();
-  const a = params.get("u") ?? "";
+  const a = params.get("u") ?? EXAMPLES[0]?.username ?? "";
   const b = a && params.get("vs") !== a ? (params.get("vs") ?? "") : "";
   const names = [a, b].filter(Boolean);
   const { reports, problem, busy, refresh } = useReports(names);
@@ -61,7 +62,8 @@ export function CreatorScreen() {
   return (
     <>
       <Header section="Creators" title={names.map((n) => `@${n}`).join(" and ")}>
-        {first && (
+        {first && DEMO && <span className="text-xs text-muted-foreground max-sm:hidden">Saved {day(first.read_at)}</span>}
+        {first && !DEMO && (
           <Button variant="ghost" size="sm" onClick={refresh} disabled={busy} title="Read the latest numbers">
             <ArrowsClockwiseIcon className={busy ? "animate-spin" : undefined} />
             <span className="max-sm:hidden">{busy ? "Reading…" : `Updated ${timeAgo(first.read_at)}`}</span>
@@ -77,7 +79,7 @@ export function CreatorScreen() {
           </Button>
         )}
         {!b && (
-          <Button size="sm" onClick={() => setSharing(true)} disabled={!first?.posts.length}>
+          <Button variant={DEMO ? "outline" : "default"} size="sm" onClick={() => setSharing(true)} disabled={!first?.posts.length}>
             <ImageSquareIcon /> <span className="max-sm:hidden">Save picture</span>
           </Button>
         )}
@@ -85,15 +87,34 @@ export function CreatorScreen() {
       {comparing && !b && (
         <div className="flex items-center gap-3 border-b bg-panel px-4 py-2 text-sm">
           <span className="text-muted-foreground max-sm:hidden">Compare @{a} with</span>
-          <NameForm to="/" param="vs" keep={{ u: a }} label="Another creator" action="Compare" autoFocus onDone={() => setComparing(false)} className="w-full max-w-sm" />
+          {DEMO ? (
+            EXAMPLES.filter((e) => e.username !== a).map((e) => (
+              <Link key={e.username} href={`/?u=${a}&vs=${e.username}`} prefetch={false} onClick={() => setComparing(false)} className={buttonVariants({ variant: "outline", size: "sm" })}>
+                @{e.username}
+              </Link>
+            ))
+          ) : (
+            <NameForm to="/" param="vs" keep={{ u: a }} label="Another creator" action="Compare" autoFocus onDone={() => setComparing(false)} className="w-full max-w-sm" />
+          )}
         </div>
+      )}
+      {DEMO && (
+        <nav aria-label="Examples" className="flex gap-1 overflow-x-auto border-b px-2 py-1.5 text-sm md:hidden">
+          {EXAMPLES.map((e) => (
+            <Link key={e.username} href={`/?u=${e.username}`} prefetch={false} aria-current={names[0] === e.username ? "page" : undefined} className="rounded-[5px] px-2 py-1 text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring aria-[current]:bg-accent aria-[current]:text-foreground">
+              @{e.username}
+            </Link>
+          ))}
+        </nav>
       )}
       <Page key={names.join()}>
         {problem ? (
           <Trouble title={problem.message} hint={problem.hint}>
-            <Button variant="outline" size="sm" onClick={refresh} disabled={busy}>
-              {busy ? "Trying…" : "Try again"}
-            </Button>
+            {!DEMO && (
+              <Button variant="outline" size="sm" onClick={refresh} disabled={busy}>
+                {busy ? "Trying…" : "Try again"}
+              </Button>
+            )}
           </Trouble>
         ) : !first ? (
           <Loading names={names} />
@@ -124,7 +145,7 @@ function Start() {
           <NameForm to="/" label="Username or profile link" action="Look up" autoFocus />
           <p className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-subtle">
             Try
-            {EXAMPLES.map((n) => (
+            {TRY.map((n) => (
               <Link key={n} href={`/?u=${n}`} prefetch={false} className="rounded-[3px] text-muted-foreground underline decoration-faint underline-offset-4 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
                 {n}
               </Link>

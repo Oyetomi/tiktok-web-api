@@ -1,6 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import { DEMO, EXAMPLES } from "@/lib/demo";
 
 export interface Recent {
   username: string;
@@ -14,6 +15,7 @@ let raw: string | null = null;
 let list: Recent[] = NONE;
 
 function read(): Recent[] {
+  if (DEMO) return EXAMPLES;
   const now = localStorage.getItem(KEY);
   if (now !== raw) {
     raw = now;
@@ -28,6 +30,7 @@ function read(): Recent[] {
 }
 
 function save(next: Recent[]) {
+  if (DEMO) return;
   localStorage.setItem(KEY, JSON.stringify(next));
   listeners.forEach((l) => l());
 }
@@ -47,6 +50,6 @@ export function useRecent(): Recent[] {
       };
     },
     read,
-    () => NONE,
+    () => (DEMO ? EXAMPLES : NONE),
   );
 }

@@ -7,6 +7,7 @@ import { NameForm } from "@/components/name-form";
 import { Pill, useGlide } from "@/components/motion";
 import { compact } from "@/lib/format";
 import { forget, useRecent } from "@/lib/recent";
+import { DEMO, EXAMPLES } from "@/lib/demo";
 import { cn } from "@/lib/utils";
 
 const item = "flex h-7 items-center gap-2 rounded-[5px] px-2 text-sm text-muted-foreground outline-none transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
@@ -14,7 +15,7 @@ const item = "flex h-7 items-center gap-2 rounded-[5px] px-2 text-sm text-muted-
 export function Sidebar() {
   const live = usePathname().startsWith("/live");
   const params = useSearchParams();
-  const open = live ? null : params.get("u");
+  const open = live ? null : (params.get("u") ?? EXAMPLES[0]?.username);
   const recent = useRecent();
   const { box, ...glide } = useGlide<HTMLElement>(live);
 
@@ -42,18 +43,18 @@ export function Sidebar() {
       </nav>
       {recent.length > 0 && (
         <div className="flex min-h-0 flex-1 flex-col max-md:hidden">
-          <h2 className="mt-4 flex h-6 items-center px-4.5 text-xs text-subtle">Recent</h2>
+          <h2 className="mt-4 flex h-6 items-center px-4.5 text-xs text-subtle">{DEMO ? "Examples" : "Recent"}</h2>
           <ul className="scrollbar-thin min-h-0 flex-1 space-y-px overflow-y-auto px-2.5 pb-3">
             {recent.map((r) => (
               <li key={r.username} className="group relative">
                 <Link href={`/?u=${r.username}`} prefetch={false} className={cn(item, open === r.username && "bg-sidebar-accent text-foreground")}>
                   <span className={cn("size-1.5 shrink-0 rounded-full", open === r.username ? "bg-foreground/70" : "bg-faint")} />
                   <span className="flex-1 truncate">{r.username}</span>
-                  <span className="font-mono text-2xs text-subtle group-focus-within:invisible group-hover:invisible">{compact(r.followers)}</span>
+                  <span className={cn("font-mono text-2xs text-subtle", !DEMO && "group-focus-within:invisible group-hover:invisible")}>{compact(r.followers)}</span>
                 </Link>
-                <button type="button" onClick={() => forget(r.username)} aria-label={`Remove ${r.username} from this list`} className="absolute top-1 right-1 grid size-5 place-items-center rounded-[4px] text-subtle opacity-0 outline-none group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring">
+                {!DEMO && <button type="button" onClick={() => forget(r.username)} aria-label={`Remove ${r.username} from this list`} className="absolute top-1 right-1 grid size-5 place-items-center rounded-[4px] text-subtle opacity-0 outline-none group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring">
                   <XIcon className="size-3" />
-                </button>
+                </button>}
               </li>
             ))}
           </ul>

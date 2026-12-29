@@ -5,6 +5,7 @@ import { Picture, Stat, Stats, Trouble, linkClass } from "@/components/parts";
 import type { Creator, Report } from "@/lib/api";
 import { compact, day, percent, plural } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { Findings } from "./findings";
 import { Patterns } from "./patterns";
 import { PostsChart } from "./posts-chart";
 import { PostsTable } from "./posts-table";
@@ -55,6 +56,7 @@ export function ReportView({ report }: { report: Report }) {
         )
       ) : (
         <>
+          <Findings report={report} />
           <section>
             <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-6">
               <h2 className="text-md font-medium">Latest {plural(s.posts, "post")}</h2>

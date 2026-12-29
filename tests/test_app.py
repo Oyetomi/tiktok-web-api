@@ -82,13 +82,20 @@ def test_no_posts_and_no_views_dont_break_the_report():
     unseen = report([post(i, 0, days=3 + i) for i in range(5)])
     assert unseen["summary"]["breakouts"] == 0
     assert unseen["posts"][0]["engagement"] is None
-    assert unseen["reactions"][0] == {"kind": "likes", "all": None, "breakouts": None, "others": None}
+    assert unseen["reactions"][0] == {"kind": "likes", "all": None, "breakouts": None, "others": None, "verdict": "early"}
     json.dumps([empty, unseen], allow_nan=False)
 
 
 def test_reactions_are_medians_per_thousand_views():
     r = report([post(i, 1000, likes=50, days=3 + i) for i in range(6)] + [post(9, 10_000, likes=2000, days=12)])
-    assert r["reactions"][0] == {"kind": "likes", "all": 50, "breakouts": 200, "others": 50}
+    assert r["reactions"][0] == {"kind": "likes", "all": 50, "breakouts": 200, "others": 50, "verdict": "early"}
+
+
+def test_a_clear_difference_in_reactions_is_called_better():
+    usual = [post(i, 1000, likes=50 + i, days=3 + i) for i in range(20)]
+    big = [post(50 + i, 9000, likes=2000 + i, days=3 + i) for i in range(6)]
+    verdicts = {x["kind"]: x["verdict"] for x in report(usual + big)["reactions"]}
+    assert verdicts == {"likes": "better", "comments": "same", "shares": "same", "saves": "same"}
 
 
 def test_times_are_shown_in_the_viewers_time_zone():

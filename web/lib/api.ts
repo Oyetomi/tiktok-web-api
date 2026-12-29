@@ -1,3 +1,5 @@
+import { BASE, EXAMPLES, EXAMPLE_LIVE } from "@/lib/demo";
+
 export interface Creator {
   username: string;
   name: string;
@@ -49,6 +51,8 @@ export interface Reaction {
   all: number | null;
   breakouts: number | null;
   others: number | null;
+  /** How breakouts compare with the other posts. */
+  verdict: Verdict;
 }
 export type PatternKey = "time" | "weekday" | "length" | "sound" | "hashtag";
 
@@ -73,7 +77,19 @@ export class Problem extends Error {
 
 export const STOPPED = new Problem("The app has stopped.", "Run tiktokrapi app in your terminal again, then reload this page.");
 
+async function getExample(name: string): Promise<Report> {
+  if (!EXAMPLES.some((e) => e.username === name)) {
+    throw new Problem(`@${name} isn't one of the saved examples.`, `The demo has ${EXAMPLES.map((e) => `@${e.username}`).join(", ")}. Install the app to look up any public creator.`);
+  }
+  const res = await fetch(`${BASE}/examples/${name}.json`).catch(() => null);
+  if (!res?.ok) throw new Problem("This example didn't load.", "Check your internet connection, then reload the page.");
+  const report: Report = await res.json();
+  const here = (picture: string) => picture && `${BASE}/examples/${picture}`;
+  return { ...report, creator: { ...report.creator, avatar: here(report.creator.avatar) }, posts: report.posts.map((p) => ({ ...p, cover: here(p.cover) })) };
+}
+
 export async function getReport(name: string, fresh = false, signal?: AbortSignal): Promise<Report> {
+  if (process.env.NEXT_PUBLIC_DEMO) return getExample(name);
   const q = new URLSearchParams({
     name,
     tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
@@ -108,7 +124,22 @@ export type LiveItem =
   | { kind: "problem"; title: string; hint: string };
 
 /** Follow a LIVE. Returns a function that leaves it. */
-export function followLive(name: string, onItems: (items: LiveItem[]) => void): () => void {
+export function followLive(name: string, onItems: (items: LiveItem[], at?: number) => void): () => void {
+  if (process.env.NEXT_PUBLIC_DEMO) {
+    if (name !== EXAMPLE_LIVE) {
+      onItems([{ kind: "problem", title: "The demo has one invented LIVE.", hint: "Install the app to follow any LIVE as it happens." }]);
+      return () => {};
+    }
+    let stop: (() => void) | null = null;
+    let left = false;
+    import("@/lib/demo-live").then(({ playLive }) => {
+      if (!left) stop = playLive(onItems);
+    });
+    return () => {
+      left = true;
+      stop?.();
+    };
+  }
   const source = new EventSource(`/api/live?${new URLSearchParams({ name })}`);
   source.onmessage = (e) => {
     const items: LiveItem[] = JSON.parse(e.data);

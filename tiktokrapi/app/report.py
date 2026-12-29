@@ -14,6 +14,7 @@ from ..types import User, Video
 BREAKOUT = 3.0  # a post with this many times the typical views
 SETTLED_AFTER = 48 * 3600  # newer posts are still collecting views
 MIN_GROUP = 4  # fewer posts than this say nothing about what works
+COMPARISONS = 5  # time, weekday, length, sound and hashtag
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 LENGTHS = ((15, "Under 15 s"), (30, "15 to 30 s"), (60, "30 to 60 s"), (180, "1 to 3 min"))
 
@@ -136,17 +137,24 @@ def _per_week(recent: Sequence[Video]) -> float | None:
 
 def _reactions(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """Likes, comments, shares and saves per 1,000 views, for breakouts and for the other posts."""
+    kinds = ("likes", "comments", "shares", "saves")
+    seen = [r for r in rows if r["views"]]
 
-    def per_thousand(kind: str, chosen: Iterable[dict[str, Any]]) -> float | None:
-        rates = [1000 * r[kind] / r["views"] for r in chosen if r["views"]]
+    def middle(rates: Sequence[float]) -> float | None:
         return round(median(rates), 2) if rates else None
 
-    return [{
-        "kind": kind,
-        "all": per_thousand(kind, rows),
-        "breakouts": per_thousand(kind, (r for r in rows if r["breakout"])),
-        "others": per_thousand(kind, (r for r in rows if not r["breakout"])),
-    } for kind in ("likes", "comments", "shares", "saves")]
+    out = []
+    for kind in kinds:
+        big = [1000 * r[kind] / r["views"] for r in seen if r["breakout"]]
+        rest = [1000 * r[kind] / r["views"] for r in seen if not r["breakout"]]
+        out.append({"kind": kind, "all": middle(big + rest), "breakouts": middle(big), "others": middle(rest),
+                    "verdict": _verdict(big, rest, _needed(len(kinds)))})
+    return out
+
+
+def _needed(tests: int) -> float:
+    """How far from chance a result must be when this many are looked at together."""
+    return NormalDist().inv_cdf(1 - 0.025 / max(tests, 1))
 
 
 def _time_block(at: datetime) -> str:
@@ -183,9 +191,9 @@ def _compare(
         for name in names(post):
             groups[name].append(i)
     views = [_views(p) for p in posts]
-    # Testing seven weekdays gives luck seven chances, so more groups need stronger evidence.
+    # Testing seven weekdays gives luck seven chances, and so do five tables, so both need stronger evidence.
     tests = sum(len(g) >= MIN_GROUP and len(posts) - len(g) >= MIN_GROUP for g in groups.values())
-    needed = NormalDist().inv_cdf(1 - 0.025 / max(tests, 1))
+    needed = _needed(tests * COMPARISONS)
     out = []
     for name, members in groups.items():
         chosen = set(members)
@@ -206,7 +214,7 @@ def _compare(
     return sorted(out, key=lambda g: (-len(g["posts"]), -g["typical_views"], g["name"]))
 
 
-def _verdict(mine: Sequence[int], rest: Sequence[int], needed: float) -> str:
+def _verdict(mine: Sequence[float], rest: Sequence[float], needed: float) -> str:
     """How a group did: `better`, `worse` or `same`, or why that can't be said (`early`, `most`).
 
     A rank test (Mann-Whitney U), so one huge video can't make a whole group look good.
