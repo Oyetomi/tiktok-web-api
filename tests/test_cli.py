@@ -559,6 +559,26 @@ def test_rejected_action_fails_the_command(run, monkeypatch):
     assert code == 1 and json.loads(out) == rejected and "Too fast" in err
 
 
+@pytest.mark.parametrize(("command", "answer", "says"), [
+    (("like", "123"), {"status_code": 0, "is_digg": 0}, None),
+    (("like", "123"), {"status_code": 0, "is_digg": 1}, "ignored the like"),
+    (("like", "123", "--undo"), {"status_code": 0, "is_digg": 1}, None),
+    (("like", "123", "--undo"), {"status_code": 0, "is_digg": 0}, "ignored the unlike"),
+    (("comment", "123", "hi"), {"status_code": 0, "comment": {"cid": "9", "status": 1}}, None),
+    (("comment", "123", "hi"), {"status_code": 0, "comment": {"cid": "9", "status": 2}}, "isn't showing it"),
+])
+def test_an_action_tiktok_drops_fails_the_command(run, monkeypatch, command, answer, says):
+    for name in ("like", "unlike", "comment"):
+        monkeypatch.setattr(FakeClient, name, lambda self, *_, **__: answer, raising=False)
+    code, out, err = run(*command)
+    if says is None:
+        assert (code, err) == (0, "") and "✓" in out
+        return
+    assert (code, out) == (1, "") and says in err
+    code, out, err = run(*command, "--json")
+    assert code == 1 and json.loads(out) == answer and says in err
+
+
 def test_batch_download_reports_failures(run, monkeypatch):
     good, bad = make_video(id="1"), make_video(id="2")
     monkeypatch.setattr(FakeClient, "iter_user_posts", lambda self, _user, amount: iter([good, bad]))

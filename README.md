@@ -33,7 +33,7 @@ Web API automation is fragile: TikTok can change endpoints, signatures, and rate
 * Subtitles and plain-text transcripts
 * Disk-streamed video upload with auto hashtag/mention extraction, visibility, scheduling, and comment/duet/stitch controls
 * Photo posts of up to 35 pictures, with a title, cover, and sound
-* Likes, follows, favorites, and comments
+* Likes, follows, favorites, and comments, with a check that tells you when TikTok [quietly drops one](#live-verification-status)
 * Direct messages: receive them live, send text, posts, and pictures, react, and unsend
 * The private/public switch, blocking, and answering follow requests
 * TikTok Studio analytics for your account and posts, plus your collections, follow requests, and blocked accounts
@@ -316,7 +316,9 @@ cl.comment(video.id, "Great video!", check=True)
 
 Action methods return TikTok's raw JSON. By default a rejected action does not raise, so either check that `status_code` is `0` or pass `check=True` to raise `ActionBlocked`.
 
-TikTok can also answer "OK" to a follow and quietly ignore it. With `check=True`, `follow` and `unfollow` look at the profile afterwards and raise `ActionBlocked` if nothing changed.
+TikTok can also answer "OK" and quietly drop the action. With `check=True`, `follow`, `unfollow`, `like`, `unlike`, and `comment` raise `ActionBlocked` when that happens. The commands always check.
+
+> **Use actions sparingly.** In our last test, TikTok ended the account's login moments after one like, one favorite, and one comment sent through the library.
 
 ### Upload a video (*login*)
 
@@ -742,7 +744,7 @@ except TikTokError as e:
 | `LiveDisconnected` | The connection to a LIVE was lost and could not be restored (a kind of `NetworkError`) |
 | `MessagesDisconnected` | The connection for direct messages was lost and could not be restored (a kind of `NetworkError`) |
 | `NotLive` | The user or room is not LIVE (a kind of `NotFound`) |
-| `ActionBlocked` | TikTok rejected an action called with `check=True`, ignored a follow, or did not deliver a message |
+| `ActionBlocked` | TikTok rejected or dropped an action called with `check=True`, or did not deliver a message |
 | `PrivateAccount` | The account or video is private |
 | `SignatureError` | The response was still empty after a token refresh and retry |
 | `NotFound` | The user, video, sound, or hashtag does not exist, or a video has no subtitles |
@@ -918,7 +920,7 @@ Each API call is built from the device profile, signed with `X-Bogus` and `X-Gna
 
 ## Live Verification Status
 
-Last checked against TikTok on **2026-12-29**.
+Last checked against TikTok on **2026-12-30**.
 
 | Area | Verified live |
 |---|---|
@@ -927,8 +929,8 @@ Last checked against TikTok on **2026-12-29**.
 | Videos & Feeds | `fyp`, `preload`, `following_feed`, `related`, `explore_categories`, `explore`, `video_info` (including HTML hydration fallback), `video_download` (sync & async streaming), `photo_download`, `video_subtitles`, `video_transcript` |
 | Discovery & LIVE | `search`, `search_videos`, `search_users`, `search_users_typed`, `search_suggest`, `search_live`, `live_user_room`, `is_user_live`, `live_room_info`, `live_rooms_info`, `live_check_alive`, `live_gift_list`, `live_poll_messages`, `iter_live_events`, `stream_live_events` (including recovery from dropped connections and the end of a LIVE), `live_listener`, `hashtag_detail`, `hashtag_info`, `hashtag_videos`, `effect_info`, `effect_videos`, `music_detail`, `music_videos`, `music_download` |
 | Analytics | `account_analytics`, `video_analytics` (on a photo post), `insights` |
-| Comments | `comments`, `comment_replies`; `comment`, `comment_like`, `comment_unlike`, `comment_delete` (before the Python signer) |
-| Actions | `like` and `unlike` (before the Python signer), `block`, `unblock`, `accept_follow_request`, `decline_follow_request`, `favorite` and `unfavorite` (before the Python signer), `upload`, `photo_upload` (without a sound), `delete_video`, `set_private` |
+| Comments | `comments`, `comment_replies`; `comment_like`, `comment_unlike`, `comment_delete` (before the Python signer) |
+| Actions | `block`, `unblock`, `accept_follow_request`, `decline_follow_request`, `favorite`, `unfavorite` (before the Python signer), `upload`, `photo_upload` (without a sound), `delete_video`, `set_private` |
 | Messages | `direct_inbox`, `direct_conversations`, `direct_create_conversation`, `direct_messages`, `direct_send`, `direct_react`, `direct_recall_message`, `direct_delete_message`, `direct_mark_read`, `direct_typing`, `stream_direct_events` |
 | Client | Native `AsyncClient` (`curl_cffi.AsyncSession`) reads, iterators, and streaming download; `ServiceRegistry`/`AsyncServiceRegistry`; plugins; `FileSessionStore` |
 
@@ -936,6 +938,7 @@ Last checked against TikTok on **2026-12-29**.
 
 **Not working or not delivered in tests:**
 
+- `like` and `comment`: both worked before the Python signer. On 30 December 2026, TikTok answered "OK" to one of each, but the like was never counted and nobody could see the comment. `check=True` reports both. That was one try from a small spare account whose messages TikTok already refused, so yours may be treated differently.
 - `follow`: TikTok answered "OK" but ignored every follow sent through the library. `check=True` reports this. `unfollow` has not been rechecked.
 - `direct_share` and `direct_send_photo`: the picture was stored, but TikTok refused both messages. The test account was refused plain text soon afterwards, so the cause may be a limit on that account.
 

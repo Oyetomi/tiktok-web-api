@@ -569,6 +569,37 @@ def test_follow_is_confirmed_on_the_profile(monkeypatch, method, relation, ok):
                 attempt()
 
 
+@pytest.mark.parametrize(("method", "args", "answer", "says"), [
+    ("like", (), {"is_digg": 0}, None), ("like", (), {}, None), ("like", (), {"is_digg": 1}, "ignored the like"),
+    ("unlike", (), {"is_digg": 1}, None), ("unlike", (), {"is_digg": 0}, "ignored the unlike"),
+    ("comment", ("hi",), {"comment": {"status": 1}}, None), ("comment", ("hi",), {}, None),
+    ("comment", ("hi",), {"comment": {"status": 2}}, "isn't showing it"),
+])
+def test_dropped_likes_and_comments_are_noticed(monkeypatch, method, args, answer, says):
+    answer = {"status_code": 0, **answer}
+
+    def go(check: bool) -> Any:
+        with sync_client(TikTok(), monkeypatch) as cl:
+            monkeypatch.setattr(cl.http, "request", lambda *_, **__: answer)
+            return getattr(cl, method)("123", *args, check=check)
+
+    async def later(check: bool) -> Any:
+        async def request(*_: Any, **__: Any) -> dict[str, Any]:
+            return answer
+
+        async with async_client(TikTok(), monkeypatch) as cl:
+            monkeypatch.setattr(cl.http, "request", request)
+            return await getattr(cl, method)("123", *args, check=check)
+
+    assert go(check=False) == answer
+    for attempt in (lambda: go(check=True), lambda: asyncio.run(later(check=True))):
+        if says is None:
+            assert attempt() == answer
+        else:
+            with pytest.raises(ActionBlocked, match=says):
+                attempt()
+
+
 # --- command line ---------------------------------------------------------------------------
 
 

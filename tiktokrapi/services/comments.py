@@ -100,7 +100,7 @@ class CommentService:
             self.http, ep_comments.build_comment_publish(video_id, text, reply_id=reply_id)
         )
         if check:
-            ep_interact.check_action_response(data, action="comment")
+            ep_interact.check_comment(data)
         return data
 
     def delete(self, *, cid: str, aweme_id: str, check: bool = False) -> dict[str, Any]:
@@ -207,7 +207,7 @@ class AsyncCommentService:
             self.http, ep_comments.build_comment_publish(video_id, text, reply_id=reply_id)
         )
         if check:
-            ep_interact.check_action_response(data, action="comment")
+            ep_interact.check_comment(data)
         return data
 
     async def delete(self, *, cid: str, aweme_id: str, check: bool = False) -> dict[str, Any]:

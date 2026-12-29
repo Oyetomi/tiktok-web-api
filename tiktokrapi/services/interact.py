@@ -71,20 +71,20 @@ class InteractService:
             user = (self._get_user_detail or self.users.detail)(**who)
             if ep_interact.follow_took_effect(user, following=following) is not False:
                 return
-        raise ep_interact.follow_ignored(data, action="follow" if following else "unfollow")
+        raise ep_interact.action_ignored(data, action="follow" if following else "unfollow")
 
     def like(self, aweme_id: str, *, check: bool = False) -> dict[str, Any]:
         video_id = self._resolve_video(aweme_id)
         data = exec_spec(self.http, ep_interact.build_item_digg(video_id, digg_type=1))
         if check:
-            ep_interact.check_action_response(data, action="like")
+            ep_interact.check_like(data, liked=True)
         return data
 
     def unlike(self, aweme_id: str, *, check: bool = False) -> dict[str, Any]:
         video_id = self._resolve_video(aweme_id)
         data = exec_spec(self.http, ep_interact.build_item_digg(video_id, digg_type=0))
         if check:
-            ep_interact.check_action_response(data, action="unlike")
+            ep_interact.check_like(data, liked=False)
         return data
 
     def follow(
@@ -229,20 +229,20 @@ class AsyncInteractService:
             user = await self.users.detail(**who)
             if ep_interact.follow_took_effect(user, following=following) is not False:
                 return
-        raise ep_interact.follow_ignored(data, action="follow" if following else "unfollow")
+        raise ep_interact.action_ignored(data, action="follow" if following else "unfollow")
 
     async def like(self, aweme_id: str, *, check: bool = False) -> dict[str, Any]:
         video_id = await self._resolve_video(aweme_id)
         data = await async_exec_spec(self.http, ep_interact.build_item_digg(video_id, digg_type=1))
         if check:
-            ep_interact.check_action_response(data, action="like")
+            ep_interact.check_like(data, liked=True)
         return data
 
     async def unlike(self, aweme_id: str, *, check: bool = False) -> dict[str, Any]:
         video_id = await self._resolve_video(aweme_id)
         data = await async_exec_spec(self.http, ep_interact.build_item_digg(video_id, digg_type=0))
         if check:
-            ep_interact.check_action_response(data, action="unlike")
+            ep_interact.check_like(data, liked=False)
         return data
 
     async def follow(

@@ -34,8 +34,37 @@ def follow_took_effect(user: User, *, following: bool) -> bool | None:
     return (user.relation in (1, 2, 3)) is following
 
 
-def follow_ignored(data: dict[str, Any], *, action: str) -> exceptions.ActionBlocked:
-    """TikTok answers OK to a follow it has silently dropped."""
+def check_like(data: dict[str, Any], *, liked: bool) -> ActionResult:
+    """Raise `ActionBlocked` when TikTok refused the like, or answered OK without counting it.
+
+    TikTok's website reads the answer the same way: `is_digg` equal to the type that was sent means it failed.
+    """
+    action = "like" if liked else "unlike"
+    result = check_action_response(data, action=action)
+    if data.get("is_digg") == int(liked):
+        raise action_ignored(data, action=action)
+    return result
+
+
+VISIBLE = 1
+"""The `status` of a comment that everyone can see."""
+
+
+def check_comment(data: dict[str, Any]) -> ActionResult:
+    """Raise `ActionBlocked` when TikTok refused the comment, or took it without showing it."""
+    result = check_action_response(data, action="comment")
+    if (data.get("comment") or {}).get("status", VISIBLE) != VISIBLE:
+        raise exceptions.ActionBlocked(
+            "TikTok took the comment but isn't showing it to other people. "
+            "Look for it in the TikTok app before you send it again.",
+            status_msg="hidden",
+            raw=data,
+        )
+    return result
+
+
+def action_ignored(data: dict[str, Any], *, action: str) -> exceptions.ActionBlocked:
+    """TikTok answers OK to follows and likes it has silently dropped."""
     return exceptions.ActionBlocked(
         f"TikTok answered OK but ignored the {action}. Try it in the TikTok app instead.",
         status_msg="ignored",

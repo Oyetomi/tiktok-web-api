@@ -15,6 +15,7 @@ import webbrowser
 from collections.abc import Callable, Iterable
 from dataclasses import asdict
 from datetime import datetime
+from functools import partial
 from itertools import chain
 from pathlib import Path
 from typing import Any, NoReturn
@@ -40,7 +41,7 @@ from ._ui import (
     wrap,
 )
 from ._ui import count as short
-from .endpoints.interact import check_action_response
+from .endpoints.interact import check_action_response, check_comment, check_like
 from .im_proto import ConversationInfo, DirectMessage, IMResponse
 from .mixins.feed import parse_webvtt_transcript
 from .settings import ClientSettings
@@ -1372,11 +1373,14 @@ def cmd_notifications(args: argparse.Namespace, ui: UI) -> None:
               f"{ui.dots(ui.accent(who) if who else '', truncate(text, ui.reading_width - 40))}".rstrip())
 
 
-def _finish_action(ui: UI, done: str, data: dict[str, Any], *, as_json: bool) -> None:
-    """Report an action, and fail the command if TikTok rejected it."""
+def _finish_action(
+    ui: UI, done: str, data: dict[str, Any], *, as_json: bool,
+    check: Callable[[dict[str, Any]], object] = check_action_response,
+) -> None:
+    """Report an action, and fail the command if TikTok rejected or ignored it."""
     if as_json:
         _json(data)
-    check_action_response(data)
+    check(data)
     if not as_json:
         print(f"{ui.good('✓')} {done}")
 
@@ -1386,7 +1390,8 @@ def cmd_like(args: argparse.Namespace, ui: UI) -> None:
         if not cl.http.is_logged_in:
             raise exceptions.AuthError("Not logged in")
         data = cl.unlike(args.target) if args.undo else cl.like(args.target)
-    _finish_action(ui, "Unliked video" if args.undo else "Liked video", data, as_json=args.as_json)
+    _finish_action(ui, "Unliked video" if args.undo else "Liked video", data, as_json=args.as_json,
+                   check=partial(check_like, liked=not args.undo))
 
 
 def cmd_favorite(args: argparse.Namespace, ui: UI) -> None:
@@ -1411,7 +1416,8 @@ def cmd_comment(args: argparse.Namespace, ui: UI) -> None:
         if not cl.http.is_logged_in:
             raise exceptions.AuthError("Not logged in")
         data = cl.comment(args.target, args.text, reply_id=args.reply_to)
-    _finish_action(ui, "Posted reply" if args.reply_to else "Posted comment", data, as_json=args.as_json)
+    _finish_action(ui, "Posted reply" if args.reply_to else "Posted comment", data, as_json=args.as_json,
+                   check=check_comment)
 
 
 def cmd_delete(args: argparse.Namespace, ui: UI) -> None:
@@ -2211,6 +2217,9 @@ def _explain(exc: Exception, args: argparse.Namespace) -> tuple[str, str]:
     if isinstance(exc, exceptions.PrivateAccount):
         return "This account or post is private.", "Log in with an approved account to view it."
     if isinstance(exc, exceptions.ActionBlocked):
+        if not exc.status_code:  # TikTok said OK and then dropped it, which the exception explains
+            what, _, next_step = text.partition(". ")
+            return f"{what.rstrip('.')}.", next_step
         detail = clean(exc.status_msg)
         return (f"TikTok rejected this action{f': {detail}' if detail else ''} (code {exc.status_code}).",
                 "It may be limiting your account. Wait a while before you try again.")
