@@ -60,13 +60,20 @@ class CommentMixin:
         items = [extract_comment(c) for c in (data.get("comments") or []) if c]
         return items, int(data.get("cursor", 0)), bool(data.get("has_more", 0))
 
-    def comment(self, aweme_id: str, text: str) -> dict:
+    def comment(self, aweme_id: str, text: str, *, reply_id: str | None = None) -> dict:
+        params: dict[str, str] = {"aweme_id": aweme_id, "text": text}
+        if reply_id:
+            params["reply_id"] = reply_id
         return self.http.request(
             "/api/comment/publish/",
             method="POST",
-            params={"aweme_id": aweme_id, "text": text},
+            params=params,
             from_page="fyp",
         )
+
+    def comment_reply(self, aweme_id: str, reply_id: str, text: str) -> dict:
+        """Publish a reply to an existing comment `reply_id`."""
+        return self.comment(aweme_id, text, reply_id=reply_id)
 
     def comment_delete(self, *, cid: str, aweme_id: str) -> dict:
         return self.http.request(

@@ -76,6 +76,16 @@ def main(argv: list[str] | None = None) -> int:
     p_dl.add_argument("target", help="Video ID, full URL, or vm.tiktok.com short link")
     p_dl.add_argument("--out", default=".", help="Output directory")
 
+    p_photo = sub.add_parser("photo", help="Download all slides of a TikTok photo-carousel post")
+    p_photo.add_argument("target", help="Post ID or URL")
+    p_photo.add_argument("--out", default=".", help="Output directory")
+    p_photo.add_argument("--audio", action="store_true", help="Also download the post sound MP3")
+
+    p_sub = sub.add_parser("transcript", help="Print spoken transcript (WebVTT stripped) for a video")
+    p_sub.add_argument("target", help="Video ID or URL")
+    p_sub.add_argument("--lang", default=None, help="Preferred language prefix (e.g. eng)")
+    p_sub.add_argument("--vtt", action="store_true", help="Print raw WebVTT instead of plain text")
+
     p_mus = sub.add_parser("music", help="Download a TikTok sound MP3 by music ID")
     p_mus.add_argument("music_id", help="Numeric TikTok music ID")
     p_mus.add_argument("--out", default=".", help="Output directory")
@@ -140,6 +150,15 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "download":
             out = cl.video_download(args.target, folder=args.out)
             print(f"Downloaded -> {out} ({out.stat().st_size} bytes)")
+        elif args.command == "photo":
+            paths = cl.photo_download(args.target, folder=args.out, include_audio=args.audio)
+            print(f"Downloaded {len(paths)} files -> {paths[0].parent}")
+        elif args.command == "transcript":
+            if args.vtt:
+                lang, vtt = cl.video_subtitles(args.target, language=args.lang)
+                print(f"# language: {lang}\n{vtt}")
+            else:
+                print(cl.video_transcript(args.target, language=args.lang))
         elif args.command == "music":
             out = cl.music_download(args.music_id, folder=args.out)
             print(f"Downloaded -> {out} ({out.stat().st_size} bytes)")

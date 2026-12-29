@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from . import config, exceptions
 from .auth.cdp import harvest_cdp_settings
@@ -21,6 +22,15 @@ from .mixins.music import MusicMixin
 from .mixins.search import SearchMixin
 from .mixins.upload import UploadMixin
 from .mixins.user import UserMixin
+from .plugins import (
+    FileSessionStore,
+    MemorySessionStore,
+    Plugin,
+    ProxyPool,
+    RequestContext,
+    SessionStore,
+    SignerProtocol,
+)
 from .settings import ClientSettings, DeviceProfile
 from .signer import Signer
 from .utils import random_device_id
@@ -28,11 +38,19 @@ from .utils import random_device_id
 __version__ = "0.1.0"
 
 __all__ = [
+    "AsyncClient",
     "Client",
     "ClientSettings",
     "DeviceProfile",
+    "FileSessionStore",
     "IDVChallenge",
+    "MemorySessionStore",
+    "Plugin",
+    "ProxyPool",
     "QRLoginSession",
+    "RequestContext",
+    "SessionStore",
+    "SignerProtocol",
     "TicketGuard",
     "exceptions",
     "config",
@@ -90,14 +108,25 @@ class Client(
         verify_fp: str | None = None,
         odin_id: str | None = None,
         proxy: str | None = None,
+        proxy_pool: ProxyPool | None = None,
         delay_range: tuple[float, float] | None = None,
+        max_retries: int = 0,
+        backoff_base: float = 1.0,
         ua: str | None = None,
         node_path: str = "node",
+        signer: SignerProtocol | None = None,
+        store: SessionStore | None = None,
+        plugins: list[Any] | None = None,
         session_path: Path | None = None,
         settings_path: Path | None = None,
         warmup: bool = True,
     ):
-        base = settings.model_copy(deep=True) if settings is not None else ClientSettings()
+        loaded_from_store = store.load() if (store is not None and settings is None) else None
+        base = (
+            settings.model_copy(deep=True)
+            if settings is not None
+            else (loaded_from_store.model_copy(deep=True) if loaded_from_store else ClientSettings())
+        )
         merged_cookies = dict(base.cookies)
         if cookies:
             merged_cookies.update(cookies)
@@ -110,41 +139,97 @@ class Client(
         self.device_id = device_id or base.device_id or random_device_id()
         self.verify_fp = verify_fp or base.verify_fp or self.cookies.get("s_v_web_id", "")
         self.odin_id = odin_id or base.odin_id or ""
-        self.proxy = proxy if proxy is not None else base.proxy
+        self.proxy_pool = proxy_pool
+        self.proxy = proxy_pool.current if proxy_pool else (proxy if proxy is not None else base.proxy)
         self.delay_range = delay_range if delay_range is not None else base.delay_range
         self.ua = self.device.ua
         self.session_path = Path(session_path) if session_path else None
         self.settings_path = Path(settings_path) if settings_path else None
+        self.store: SessionStore | None = store or (
+            FileSessionStore(self.settings_path) if self.settings_path else None
+        )
         self.ticket_guard = TicketGuard(
             private_key_pem=base.ticket_guard_private_key_pem,
             ticket=base.ticket_guard_ticket,
             ts_sign=base.ticket_guard_ts_sign,
         )
-        self.signer = Signer(self.ua, node_path=node_path)
+        self._owns_signer = signer is None
+        self.signer: SignerProtocol = signer if signer is not None else Signer(self.ua, node_path=node_path)
+        self._plugins: list[Any] = []
 
-        on_change = None
-        if self.settings_path or self.session_path:
-            def on_change(updated_cookies: dict[str, str]) -> None:
-                self.cookies = dict(updated_cookies)
-                if self.settings_path:
-                    self.dump_settings(self.settings_path)
-                elif self.session_path:
-                    _atomic_write_session(self.session_path, self.cookies)
+        def on_change(updated_cookies: dict[str, str]) -> None:
+            self.cookies = dict(updated_cookies)
+            self._persist_state()
 
         self.http = HttpClient(
             self.cookies,
             self.signer,
             proxy=self.proxy,
+            proxy_pool=self.proxy_pool,
             ua=self.ua,
             on_cookie_change=on_change,
             device=self.device,
             delay_range=self.delay_range,
             on_refresh=self._warmup,
+            max_retries=max_retries,
+            backoff_base=backoff_base,
         )
+        self.cookies = self.http.cookies
         self._bind_request_defaults()
+
+        for plugin in plugins or []:
+            self.use(plugin)
 
         if warmup:
             self._warmup()
+
+    def _persist_state(self) -> None:
+        if self.store is not None:
+            self.store.save(ClientSettings.model_validate(self.get_settings()))
+        elif self.settings_path:
+            self.dump_settings(self.settings_path)
+        elif self.session_path:
+            _atomic_write_session(self.session_path, self.cookies)
+
+    def use(self, plugin: Any) -> Client:
+        """Attach a plugin (`before_request`, `after_response`, `on_error`, `on_attach`)."""
+        if plugin not in self._plugins:
+            self._plugins.append(plugin)
+            self.http.attach_plugin(plugin)
+            fn = getattr(plugin, "on_attach", None)
+            if callable(fn):
+                fn(self)
+        return self
+
+    def detach(self, plugin: Any) -> Client:
+        """Detach a previously attached plugin cleanly."""
+        if plugin in self._plugins:
+            self._plugins.remove(plugin)
+            self.http.detach_plugin(plugin)
+            fn = getattr(plugin, "on_detach", None)
+            if callable(fn):
+                fn(self)
+        return self
+
+    def set_signer(self, signer: SignerProtocol, *, close_previous: bool = True) -> None:
+        """Hot-swap the URL/body signer at runtime."""
+        prev = self.signer
+        prev_owned = self._owns_signer
+        self.signer = signer
+        self._owns_signer = False
+        self.http.signer = signer
+        if close_previous and prev_owned and prev is not signer:
+            prev.close()
+
+    def set_store(self, store: SessionStore | None) -> None:
+        """Attach or detach a pluggable `SessionStore` (pass None to detach)."""
+        self.store = store
+
+    def set_proxy_pool(self, pool: ProxyPool | None) -> None:
+        """Attach or detach a `ProxyPool` for automatic proxy rotation."""
+        self.proxy_pool = pool
+        self.proxy = pool.current if pool else None
+        self.http.set_proxy_pool(pool)
 
     def _warmup(self) -> None:
         """Hit /foryou HTML page — refreshes ttwid/csrf and mints a fresh msToken if returned.
@@ -297,11 +382,17 @@ class Client(
         )
 
     def close(self) -> None:
+        for plugin in list(self._plugins):
+            self.detach(plugin)
         self.http.close()
-        self.signer.close()
+        if self._owns_signer:
+            self.signer.close()
 
     def __enter__(self) -> Client:
         return self
 
     def __exit__(self, *exc) -> None:
         self.close()
+
+
+from .async_client import AsyncClient  # noqa: E402

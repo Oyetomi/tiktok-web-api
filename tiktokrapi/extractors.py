@@ -3,7 +3,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from .types import Comment, Hashtag, Music, User, UserStats, Video, VideoMeta, VideoStats
+from .types import (
+    Comment,
+    Hashtag,
+    Music,
+    SubtitleInfo,
+    User,
+    UserStats,
+    Video,
+    VideoMeta,
+    VideoStats,
+)
 
 
 def _extract_avatar_url(value: Any) -> str | None:
@@ -67,7 +77,23 @@ def extract_video(data: dict[str, Any]) -> Video:
             if isinstance(u, str) and u and u not in urls:
                 urls.append(u)
         vdict["play_urls"] = urls
+        subs = []
+        for si in vdict.get("subtitleInfos") or []:
+            if isinstance(si, dict) and si.get("Url"):
+                subs.append(SubtitleInfo.model_validate(si))
+        vdict["subtitles"] = subs
         payload["video"] = VideoMeta.model_validate(vdict)
+    if "imagePost" in data and isinstance(data["imagePost"], dict):
+        ip = data["imagePost"]
+        img_urls: list[str] = []
+        for img in ip.get("images") or []:
+            if isinstance(img, dict):
+                u_list = (img.get("imageURL") or {}).get("urlList") or []
+                if isinstance(u_list, list) and u_list and isinstance(u_list[0], str):
+                    img_urls.append(u_list[0])
+        payload["images"] = img_urls
+        if isinstance(ip.get("title"), str):
+            payload["image_title"] = ip["title"]
     if "stats" in data and isinstance(data["stats"], dict):
         payload["stats"] = VideoStats.model_validate(data["stats"])
     if "challenges" in data:

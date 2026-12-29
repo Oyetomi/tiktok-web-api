@@ -1,6 +1,7 @@
 """FYP, preload, related feeds, and single-video info/download."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -11,6 +12,20 @@ from ..utils import extract_video_id
 
 if TYPE_CHECKING:
     from .. import Client
+
+_VTT_TIME_RE = re.compile(r"^\d{2}:\d{2}:\d{2}\.\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}\.\d{3}")
+
+
+def parse_webvtt_transcript(vtt: str) -> str:
+    """Strip WebVTT headers, cue numbers, and timestamps into clean plain-text transcript."""
+    lines: list[str] = []
+    for raw_line in vtt.splitlines():
+        ln = raw_line.strip()
+        if not ln or ln.upper().startswith("WEBVTT") or _VTT_TIME_RE.match(ln) or ln.isdigit():
+            continue
+        if not lines or lines[-1] != ln:
+            lines.append(ln)
+    return " ".join(lines)
 
 
 class FeedMixin:
@@ -132,3 +147,86 @@ class FeedMixin:
         out_path = out_dir / (stem if stem.endswith(".mp4") else f"{stem}.mp4")
         out_path.write_bytes(content)
         return out_path
+
+    def video_download_by_url(
+        self, url: str, folder: str | Path = ".", *, filename: str | None = None
+    ) -> Path:
+        """instagrapi-style alias for `video_download(url, folder)`."""
+        return self.video_download(url, folder=folder, filename=filename)
+
+    def photo_download(
+        self,
+        video_id_or_url: str,
+        folder: str | Path = ".",
+        *,
+        include_audio: bool = False,
+    ) -> list[Path]:
+        """Download all slides of a TikTok photo-carousel post (and optionally its audio MP3).
+
+        Returns the list of saved file paths in slide order.
+        """
+        video = self.video_info(video_id_or_url)
+        if not video.images:
+            raise exceptions.InvalidResponse(f"post {video.id} is not a photo carousel (0 images)")
+        out_dir = Path(folder) / video.id
+        out_dir.mkdir(parents=True, exist_ok=True)
+        saved: list[Path] = []
+        for idx, img_url in enumerate(video.images, 1):
+            r = self.http.session.get(
+                img_url,
+                headers={
+                    "User-Agent": self.ua,
+                    "Referer": config.ROOT_REFERER,
+                    "Accept": "image/*,*/*",
+                },
+                timeout=config.DEFAULT_TIMEOUT * 2,
+            )
+            if r.status_code != 200 or not r.content:
+                raise exceptions.InvalidResponse(
+                    f"photo slide {idx} download failed (status {r.status_code})"
+                )
+            ct = (r.headers.get("content-type") or "").lower()
+            ext = ".webp" if "webp" in ct else (".png" if "png" in ct else ".jpg")
+            p = out_dir / f"{idx:02d}{ext}"
+            p.write_bytes(r.content)
+            saved.append(p)
+        if include_audio and video.music and video.music.id:
+            saved.append(self.music_download(video.music.id, folder=out_dir, filename="audio.mp3"))
+        return saved
+
+    def video_subtitles(
+        self,
+        video_id_or_url: str,
+        *,
+        language: str | None = None,
+    ) -> tuple[str, str]:
+        """Fetch raw WebVTT subtitles for a video. Returns `(language_code, webvtt_text)`."""
+        video = self.video_info(video_id_or_url)
+        subs = video.video.subtitles if video.video else []
+        if not subs:
+            raise exceptions.NotFound(f"video {video.id} has no subtitles")
+        chosen = subs[0]
+        if language:
+            lang_low = language.lower()
+            for s in subs:
+                if s.language.lower().startswith(lang_low):
+                    chosen = s
+                    break
+        r = self.http.session.get(
+            chosen.url,
+            headers={"User-Agent": self.ua, "Referer": config.ROOT_REFERER},
+            timeout=config.DEFAULT_TIMEOUT,
+        )
+        if r.status_code != 200 or not r.text:
+            raise exceptions.InvalidResponse(f"subtitle download failed (status {r.status_code})")
+        return chosen.language, r.text
+
+    def video_transcript(
+        self,
+        video_id_or_url: str,
+        *,
+        language: str | None = None,
+    ) -> str:
+        """Fetch clean plain-text transcript (WebVTT timestamps stripped) for a video."""
+        _, vtt = self.video_subtitles(video_id_or_url, language=language)
+        return parse_webvtt_transcript(vtt)

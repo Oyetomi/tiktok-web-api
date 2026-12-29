@@ -1,4 +1,4 @@
-"""HTTP layer — curl_cffi session + signed-request orchestration with auto-refresh."""
+"""HTTP layer — curl_cffi session + signed-request orchestration with auto-refresh, retry, proxy pool, and plugin hooks."""
 from __future__ import annotations
 
 import contextlib
@@ -11,19 +11,20 @@ from typing import Any
 from curl_cffi import requests as curl_requests
 
 from . import config, exceptions
+from .plugins import ProxyPool, RequestContext, SignerProtocol
 from .settings import DeviceProfile
-from .signer import Signer
 from .utils import merge_url
 
 
 class HttpClient:
     """Cookie-bearing curl_cffi session with chrome impersonation, auto-signing,
-    Set-Cookie msToken propagation, jittered pacing, and singleflight refresh-on-rejection."""
+    Set-Cookie/X-Ms-Token propagation, jittered pacing, proxy rotation, retry/backoff,
+    plugin hooks, and singleflight refresh-on-rejection."""
 
     def __init__(
         self,
         cookies: dict[str, str],
-        signer: Signer,
+        signer: SignerProtocol,
         proxy: str | None = None,
         impersonate: str | None = None,
         ua: str | None = None,
@@ -31,6 +32,9 @@ class HttpClient:
         device: DeviceProfile | None = None,
         delay_range: tuple[float, float] | None = None,
         on_refresh: Callable[[], None] | None = None,
+        proxy_pool: ProxyPool | None = None,
+        max_retries: int = 0,
+        backoff_base: float = 1.0,
     ):
         self.cookies = dict(cookies)
         self.signer = signer
@@ -41,12 +45,16 @@ class HttpClient:
             self.device.impersonate = impersonate
         self.ua = self.device.ua
         self.delay_range = delay_range
-        self.proxy = proxy
+        self.proxy_pool = proxy_pool
+        self.proxy = proxy_pool.current if proxy_pool else proxy
+        self.max_retries = max(0, int(max_retries))
+        self.backoff_base = max(0.0, float(backoff_base))
+        self._plugins: list[Any] = []
 
         self.session = curl_requests.Session(impersonate=self.device.impersonate)
         self._sync_session_cookies(self.cookies)
-        if proxy:
-            self.set_proxy(proxy)
+        if self.proxy:
+            self.set_proxy(self.proxy)
 
         # singleflight refresh lock — only one thread refreshes at a time
         self._refresh_lock = threading.RLock()
@@ -73,6 +81,21 @@ class HttpClient:
             self.session.proxies = {"http": proxy, "https": proxy}
         else:
             self.session.proxies = {}
+
+    def set_proxy_pool(self, pool: ProxyPool | None) -> None:
+        self.proxy_pool = pool
+        if pool is not None:
+            self.set_proxy(pool.current)
+        else:
+            self.set_proxy(None)
+
+    def attach_plugin(self, plugin: Any) -> None:
+        if plugin not in self._plugins:
+            self._plugins.append(plugin)
+
+    def detach_plugin(self, plugin: Any) -> None:
+        if plugin in self._plugins:
+            self._plugins.remove(plugin)
 
     @property
     def ms_token(self) -> str:
@@ -176,6 +199,24 @@ class HttpClient:
             method, signed_url, headers=headers, data=body, timeout=config.DEFAULT_TIMEOUT
         )
 
+    def _emit_before(self, ctx: RequestContext) -> None:
+        for plugin in list(self._plugins):
+            fn = getattr(plugin, "before_request", None)
+            if callable(fn):
+                fn(ctx)
+
+    def _emit_after(self, ctx: RequestContext, response: Any) -> None:
+        for plugin in list(self._plugins):
+            fn = getattr(plugin, "after_response", None)
+            if callable(fn):
+                fn(ctx, response)
+
+    def _emit_error(self, ctx: RequestContext, exc: Exception) -> None:
+        for plugin in list(self._plugins):
+            fn = getattr(plugin, "on_error", None)
+            if callable(fn):
+                fn(ctx, exc)
+
     def request(
         self,
         path: str,
@@ -190,28 +231,18 @@ class HttpClient:
         sign: bool = True,
         body: str | None = None,
         _retried: bool = False,
+        _rate_retry: int = 0,
     ) -> dict[str, Any]:
-        """Build, sign, send, parse one TikTok API request.
-
-        Pipeline:
-          1. Optional jittered pacing delay.
-          2. Build URL with current msToken from jar.
-          3. Sign URL.
-          4. Send. Always ingest Set-Cookie from response (even on success — token rotates).
-          5. If response is token-reject (200/empty), singleflight refresh ONCE and retry.
-          6. Parse JSON or raise typed error.
-        """
+        """Build, sign, send, parse one TikTok API request."""
         if not path.startswith("/"):
             path = "/" + path
-        params = dict(params or {})
+        req_params = dict(params or {})
 
-        if not _retried:
+        if not _retried and _rate_retry == 0:
             self._maybe_delay()
 
-        ms_before = self.ms_token
-        url = self._build_url(path, params, from_page, device_id, verify_fp, odin_id)
-        if sign:
-            url = self.signer.sign(url, body=body or "")
+        if self.proxy_pool is not None and not _retried and _rate_retry == 0:
+            self.set_proxy(self.proxy_pool.for_request())
 
         headers = {
             "User-Agent": self.ua,
@@ -222,26 +253,67 @@ class HttpClient:
         if method == "POST" and self.cookies.get("tt_csrf_token"):
             headers["tt-csrf-token"] = self.cookies["tt_csrf_token"]
 
-        r = self._send_once(method, url, headers, body)
+        ctx = RequestContext(
+            method=method,
+            path=path,
+            params=req_params,
+            headers=headers,
+            body=body,
+            attempt=_rate_retry + (1 if _retried else 0),
+        )
+        self._emit_before(ctx)
 
-        # Always propagate Set-Cookie even on success — fresh msToken rides accepted responses
+        ms_before = self.ms_token
+        url = self._build_url(ctx.path, ctx.params, from_page, device_id, verify_fp, odin_id)
+        if sign:
+            url = self.signer.sign(url, body=ctx.body or "")
+
+        r = self._send_once(ctx.method, url, ctx.headers, ctx.body)
         self._ingest_set_cookie(r)
+        self._emit_after(ctx, r)
 
         if r.status_code in (401, 403):
-            raise exceptions.AuthError(f"{r.status_code}: {r.text[:200]}")
+            err = exceptions.AuthError(f"{r.status_code}: {r.text[:200]}")
+            self._emit_error(ctx, err)
+            raise err
+
         if r.status_code == 429:
-            raise exceptions.RateLimited("429 from server")
+            if _rate_retry < self.max_retries:
+                if self.proxy_pool is not None:
+                    self.set_proxy(self.proxy_pool.next())
+                if self.backoff_base > 0:
+                    time.sleep(self.backoff_base * (2 ** _rate_retry))
+                return self.request(
+                    path,
+                    method=method,
+                    params=params,
+                    from_page=from_page,
+                    device_id=device_id,
+                    verify_fp=verify_fp,
+                    odin_id=odin_id,
+                    referer=referer,
+                    sign=sign,
+                    body=body,
+                    _retried=_retried,
+                    _rate_retry=_rate_retry + 1,
+                )
+            err = exceptions.RateLimited("429 from server")
+            self._emit_error(ctx, err)
+            raise err
 
         if self._is_token_reject(r):
             if _retried:
-                raise exceptions.SignatureError(
+                err = exceptions.SignatureError(
                     "200 with empty body — signature rejected after refresh retry. "
                     "msToken expired or session invalid."
                 )
+                self._emit_error(ctx, err)
+                raise err
             with self._refresh_lock:
+                if self.proxy_pool is not None and self.proxy_pool.strategy == "on_error":
+                    self.set_proxy(self.proxy_pool.next())
                 if self.ms_token == ms_before and self._on_refresh is not None:
                     self._on_refresh()
-                # If warmup did not rotate msToken, drop the rejected token before retrying
                 if self.ms_token and self.ms_token == ms_before:
                     self._clear_ms_token()
             return self.request(
@@ -256,17 +328,22 @@ class HttpClient:
                 sign=sign,
                 body=body,
                 _retried=True,
+                _rate_retry=_rate_retry,
             )
 
         if not r.text.startswith(("{", "[")):
-            raise exceptions.InvalidResponse(
+            err = exceptions.InvalidResponse(
                 f"non-JSON body (status {r.status_code}): {r.text[:200]}"
             )
+            self._emit_error(ctx, err)
+            raise err
 
         try:
             return r.json()
         except Exception as e:
-            raise exceptions.InvalidResponse(f"JSON parse failed: {e}") from e
+            err = exceptions.InvalidResponse(f"JSON parse failed: {e}")
+            self._emit_error(ctx, err)
+            raise err from e
 
     def close(self) -> None:
         self.session.close()

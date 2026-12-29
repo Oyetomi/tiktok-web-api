@@ -76,9 +76,29 @@ class AuthMixin:
             verification_code_handler=verification_code_handler,
         )
         self.set_settings(settings)
-        if self.settings_path:
-            self.dump_settings(self.settings_path)
+        self._persist_state()
         return {"cookies": len(settings.cookies), "sessionid_present": "sessionid" in settings.cookies}
+
+    def login_by_sessionid(self, sessionid: str, *, verify: bool = True) -> dict[str, Any]:
+        """Authenticate using a bare `sessionid` cookie string (instagrapi-style).
+
+        Sets `sessionid` in the cookie jar, warms up `ttwid`/`tt_csrf_token`, and
+        optionally verifies the session via `account_info()`.
+        """
+        sid = sessionid.strip()
+        if not sid:
+            raise ValueError("sessionid must be non-empty")
+        self.cookies["sessionid"] = sid
+        self.http.cookies["sessionid"] = sid
+        self.http._sync_session_cookies(self.http.cookies)
+        self._warmup()
+        info = self.account_info() if verify else {}
+        if verify and info.get("message") != "success":
+            from .. import exceptions
+
+            raise exceptions.AuthError(f"sessionid rejected by account_info: {info}")
+        self._persist_state()
+        return info
 
     def start_qr_login(self) -> QRLoginSession:
         """Start pure-HTTP QR login (returns `QRLoginSession` with PNG bytes and scan URL)."""
@@ -163,9 +183,8 @@ class AuthMixin:
         )
         self.set_device(parsed.device)
         if hasattr(self, "http") and self.http is not None:
-            self.http.cookies = dict(self.cookies)
-            self.http.session.cookies.clear()
-            self.http.session.cookies.update(self.cookies)
+            self.http.cookies = self.cookies
+            self.http._sync_session_cookies(self.cookies)
             self.http.delay_range = self.delay_range
             self.http.set_proxy(parsed.proxy)
         self.proxy = parsed.proxy

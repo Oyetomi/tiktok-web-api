@@ -49,6 +49,31 @@ class UserMixin:
             raise exceptions.AuthError("Not logged in — account_info returned no user")
         return self.user_detail(unique_id=username, sec_uid=sec_uid)
 
+    def user_info_by_username(self, username: str) -> User:
+        """instagrapi-style alias for `user_detail(unique_id=username)`."""
+        return self.user_detail(unique_id=username)
+
+    def user_stories(
+        self,
+        user_id_or_username: str,
+        *,
+        count: int = 10,
+        cursor: int = 0,
+    ) -> dict[str, Any]:
+        """Fetch active stories for a user via `/api/story/item_list/` (accepts numeric user_id or @username)."""
+        s = user_id_or_username.strip().lstrip("@")
+        author_id = s if s.isdigit() else self.user_id_from_username(s)
+        return self.http.request(
+            "/api/story/item_list/",
+            params={
+                "authorId": author_id,
+                "count": count,
+                "cursor": cursor,
+                "loadBackward": "false",
+            },
+            from_page="user",
+        )
+
     def user_detail(self, *, unique_id: str | None = None, sec_uid: str | None = None) -> User:
         """Fetch full user profile by username or secUid."""
         params: dict[str, str] = {}

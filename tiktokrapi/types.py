@@ -51,6 +51,14 @@ class VideoStats(_Base):
     repost_count: int = Field(0, alias="repostCount")
 
 
+class SubtitleInfo(_Base):
+    language_id: str = Field("", alias="LanguageID")
+    language: str = Field("", alias="LanguageCodeName")
+    url: str = Field("", alias="Url")
+    format: str = Field("", alias="Format")
+    source: str = Field("", alias="Source")
+
+
 class VideoMeta(_Base):
     height: int = 0
     width: int = 0
@@ -62,6 +70,7 @@ class VideoMeta(_Base):
     play_addr: str | None = Field(None, alias="playAddr")
     download_addr: str | None = Field(None, alias="downloadAddr")
     play_urls: list[str] = Field(default_factory=list)
+    subtitles: list[SubtitleInfo] = Field(default_factory=list)
     bitrate: int = 0
     format: str | None = None
 
@@ -93,6 +102,8 @@ class Video(_Base):
     video: VideoMeta | None = None
     stats: VideoStats | None = None
     hashtags: list[Hashtag] = []
+    images: list[str] = Field(default_factory=list)
+    image_title: str = ""
     is_ad: bool = Field(False, alias="isAd")
     duet_enabled: bool = Field(True, alias="duetEnabled")
     stitch_enabled: bool = Field(True, alias="stitchEnabled")
@@ -100,8 +111,13 @@ class Video(_Base):
     for_friend: bool = Field(False, alias="forFriend")
 
     @property
+    def is_photo(self) -> bool:
+        return bool(self.images)
+
+    @property
     def url(self) -> str:
-        return f"https://www.tiktok.com/@{self.author.unique_id}/video/{self.id}"
+        kind = "photo" if self.is_photo else "video"
+        return f"https://www.tiktok.com/@{self.author.unique_id}/{kind}/{self.id}"
 
     @property
     def created_at(self) -> datetime | None:
