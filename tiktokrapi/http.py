@@ -44,7 +44,7 @@ class HttpClient:
         self.proxy = proxy
 
         self.session = curl_requests.Session(impersonate=self.device.impersonate)
-        self.session.cookies.update(cookies)
+        self._sync_session_cookies(self.cookies)
         if proxy:
             self.set_proxy(proxy)
 
@@ -53,6 +53,19 @@ class HttpClient:
         self._on_cookie_change = on_cookie_change
         self._on_refresh = on_refresh
         self._last_request_ts: float | None = None
+
+    def _sync_session_cookies(self, cookies: dict[str, str]) -> None:
+        """Replace curl_cffi jar cleanly on `.tiktok.com` to avoid duplicate empty-domain cookies."""
+        with contextlib.suppress(Exception):
+            self.session.cookies.clear()
+        for k, v in cookies.items():
+            if v:
+                with contextlib.suppress(Exception):
+                    self.session.cookies.set(k, v, domain=".tiktok.com", path="/")
+
+    def _clear_ms_token(self) -> None:
+        self.cookies.pop("msToken", None)
+        self._sync_session_cookies(self.cookies)
 
     def set_proxy(self, proxy: str | None) -> None:
         self.proxy = proxy
@@ -82,8 +95,7 @@ class HttpClient:
         for hk, hv in headers.items():
             if hk.lower() == "x-ms-token" and hv and hv != self.cookies.get("msToken"):
                 self.cookies["msToken"] = hv
-                with contextlib.suppress(Exception):
-                    self.session.cookies.set("msToken", hv, domain=".tiktok.com", path="/")
+                self._sync_session_cookies(self.cookies)
                 changed = True
         if changed and self._on_cookie_change:
             with contextlib.suppress(Exception):
@@ -229,6 +241,9 @@ class HttpClient:
             with self._refresh_lock:
                 if self.ms_token == ms_before and self._on_refresh is not None:
                     self._on_refresh()
+                # If warmup did not rotate msToken, drop the rejected token before retrying
+                if self.ms_token and self.ms_token == ms_before:
+                    self._clear_ms_token()
             return self.request(
                 path,
                 method=method,

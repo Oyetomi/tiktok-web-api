@@ -147,15 +147,19 @@ class Client(
             self._warmup()
 
     def _warmup(self) -> None:
-        """Hit /foryou HTML page — server mints fresh msToken via Set-Cookie.
-        Updates jar in place. Required after long idle or first run with stale session."""
+        """Hit /foryou HTML page — refreshes ttwid/csrf and mints a fresh msToken if returned.
+        Clears stale persisted msToken if /foryou did not rotate it."""
+        old_ms = self.http.ms_token
         try:
             r = self.http.session.get(
                 f"{config.API_BASE}/foryou",
                 headers={"User-Agent": self.ua, "Accept": "text/html,application/xhtml+xml"},
                 timeout=config.DEFAULT_TIMEOUT,
             )
-            self.http._ingest_set_cookie(r)
+            rotated = self.http._ingest_set_cookie(r)
+            if old_ms and not rotated:
+                self.http._clear_ms_token()
+                self.cookies.pop("msToken", None)
         except Exception:
             pass  # warmup is best-effort
 

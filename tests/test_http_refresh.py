@@ -131,3 +131,14 @@ def test_x_ms_token_header_rotates_mstoken():
     c.request("/api/post/item_list/", params={"secUid": "X"})
     assert c.cookies["msToken"] == "HEADER_MS_TOKEN_123"
     assert len(c._cb_calls) == 1
+
+
+def test_stale_mstoken_cleared_when_refresh_does_not_rotate():
+    c = make_client([
+        FakeResponse(text=""),
+        FakeResponse(text='{"items":[1]}'),
+    ])
+    c._on_refresh = lambda: None  # warmup returns without setting a new msToken
+    out = c.request("/api/post/item_list/", params={"secUid": "X"})
+    assert out == {"items": [1]}
+    assert c.ms_token == ""

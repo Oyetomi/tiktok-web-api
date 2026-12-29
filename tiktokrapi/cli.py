@@ -13,8 +13,8 @@ from . import Client
 
 def _open_client(settings: str | None, proxy: str | None) -> Client:
     if settings and Path(settings).exists():
-        return Client.from_settings(settings, proxy=proxy)
-    return Client(proxy=proxy)
+        return Client.from_settings(settings, proxy=proxy, delay_range=(0.4, 0.9))
+    return Client(proxy=proxy, delay_range=(0.4, 0.9))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -79,7 +79,9 @@ def main(argv: list[str] | None = None) -> int:
             u = cl.user_detail(unique_id=args.username)
             print(f"@{u.unique_id} ({u.nickname}) | followers={u.stats.follower_count if u.stats else '?'}")
             if args.posts > 0:
-                for v in cl.iter_user_posts(u.sec_uid, amount=args.posts):
+                for v in cl.iter_user_posts(
+                    u.sec_uid, amount=args.posts, page_size=min(30, args.posts)
+                ):
                     print(f"  {v.id}  likes={v.stats.digg_count if v.stats else '?'}  {v.desc[:60]}")
         elif args.command == "download":
             out = cl.video_download(args.target, folder=args.out)
