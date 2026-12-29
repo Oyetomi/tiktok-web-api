@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 
 
 class HashtagMixin:
-    self: "Client"
+    self: Client
 
     def hashtag_detail(self, name: str) -> dict:
         return self.http.request(

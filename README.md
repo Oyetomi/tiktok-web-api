@@ -1,137 +1,119 @@
 # tiktokrapi
 
-Modern instagrapi-style TikTok web API client for Python.
+Modern `instagrapi`-style TikTok web API client for Python.
 
-Pure Python + small Node subprocess for X-Bogus / X-Gnarly signing.
-No Chromium at runtime. Auto-rotating msToken via Set-Cookie + warmup.
+Pure Python (`curl_cffi` + `cryptography` ECDSA P-256 TicketGuard) + lightweight persistent Node.js subprocess for `X-Bogus` / `X-Gnarly` (GET + POST body) signing. No Chromium required at runtime.
 
 ## Quick start
 
 ```python
-from tiktokrapi import Client
+from tiktokrapi import Client, DeviceProfile
 
-c = Client.from_session("session.json")  # cookies exported from logged-in browser
+# 1. Anonymous reads work with zero config
+with Client() as cl:
+    user = cl.user_detail(unique_id="khaby.lame")
+    videos, cursor, has_more = cl.user_posts(user.sec_uid, count=10)
+    info = cl.video_info(f"https://www.tiktok.com/@khaby.lame/video/{videos[0].id}")
+    mp4_path = cl.video_download(info.id, folder="./downloads")
+    comments, _, _ = cl.comments(info.id, count=10)
+    results = cl.search("cats")
 
-# Reads
-videos, cursor, has_more = c.user_posts(
-    "MS4wLjABAAAAwAg0rSzO65WQfz4RzQgGv2Xdv108BgPXhRrrmNVIHQZ9PO8-flwwRtEppYTS0OjA"
-)
-fyp = c.fyp(count=10)
-user = c.user_detail(unique_id="khaby.lame")
-results = c.search("cats")  # WIP — needs more session state
+# 2. Pure-HTTP login (TicketGuard ECDSA P-256 + regional passport discovery)
+cl = Client(delay_range=(1.0, 2.5))
+cl.login("you@example.com", "your-password")
+cl.dump_settings("settings.json")
 
-# Writes
-c.like(videos[0].id)
-c.unlike(videos[0].id)
-c.comment(videos[0].id, "great")
-c.follow(user_id=user.id, sec_user_id=user.sec_uid)
-c.favorite(videos[0].id, sec_uid=videos[0].author.sec_uid)
+# 3. Reuse saved session + device profile + TicketGuard keypair
+cl = Client.from_settings("settings.json")  # also loads Cookie-Editor session.json
+cl.like(videos[0].id)
+cl.follow(user_id=user.id, sec_user_id=user.sec_uid)
+cl.comment(videos[0].id, "great")
 ```
 
 ## Install
 
-Python ≥ 3.10, Node.js ≥ 18 (for the signer).
+Python >= 3.10, Node.js >= 18 (for the signer subprocess).
 
 ```bash
 pip install -e .
 ```
 
 Optional extras:
-- `pip install 'tiktokrapi[browser]'` — Playwright for assisted login
-- `pip install 'tiktokrapi[captcha]'` — OpenCV for slider solver
-- `pip install 'tiktokrapi[all]'` — both
+- `pip install -e ".[dev]"` — `pytest`, `ruff`, `mypy`
+- `pip install -e ".[browser]"` — Playwright for browser-assisted login fallback
+- `pip install -e ".[captcha]"` — OpenCV for local slider solver
 
-## Session export
+## Per-client settings & device profiles
 
-Easiest: log into TikTok in your real browser (Brave/Chrome), use **Cookie-Editor** extension to export. Save as `session.json`:
-
-```json
-[
-  {"name": "sessionid", "value": "...", "domain": ".tiktok.com", "path": "/"},
-  {"name": "msToken", "value": "...", "domain": ".tiktok.com", "path": "/"},
-  ...
-]
-```
-
-Library auto-refreshes `msToken` from `Set-Cookie` headers + writes back to `session.json` between calls. Sessionid valid ~6 months.
-
-## UA matching (important)
-
-If you exported cookies from a Brave-mobile session, override config:
+No global config mutation required — each `Client` owns its own `DeviceProfile`, `TicketGuard` ECDSA P-256 keypair, cookies, proxy, and pacing:
 
 ```python
-from tiktokrapi import Client, config
-MOBILE_UA = "Mozilla/5.0 (Linux; Android 6.0; ...) ..."
-config.UA = MOBILE_UA
-config.OS = "android"
-config.DEVICE_PLATFORM = "web_mobile"
-c = Client.from_session("session.json", ua=MOBILE_UA, device_id="<from cookies>")
+from tiktokrapi import Client, DeviceProfile
+
+cl = Client(
+    device=DeviceProfile.mobile_android(),
+    proxy="http://user:pass@host:port",
+    delay_range=(0.8, 2.0),
+)
+cl.set_locale("en-US", region="US", tz_name="America/New_York")
+cl.dump_settings("account1.json")
 ```
 
-Mismatched UA + cookies = signature rejection.
+`Client.from_settings("...")` and `Client.from_session("...")` accept:
+1. Unified `tiktokrapi` `settings.json` (cookies + device + `device_id` + `TicketGuard` keypair)
+2. Cookie-Editor / Playwright JSON arrays (`[{"name": ..., "value": ...}, ...]`)
+3. Flat cookie dicts (`{"sessionid": "...", "msToken": "..."}`)
+
+`msToken` is auto-refreshed from `Set-Cookie` headers (and via singleflight `/foryou` warmup on token-reject) and persisted atomically.
 
 ## Architecture
 
 ```
 tiktokrapi/
-├─ __init__.py     # Client (mixin composition + auto-warmup)
-├─ config.py       # constants (UA, screen, OS, browser_*)
-├─ exceptions.py   # typed errors (LoginRateLimited, SignatureError, ...)
-├─ http.py         # curl_cffi wrapper, Set-Cookie msToken refresh, singleflight retry
-├─ types.py        # Pydantic v2 models
-├─ extractors.py   # raw JSON → models
-├─ utils.py        # cookie loaders, URL helpers (%20-encoding)
+├─ __init__.py       # Client (mixin composition, auto-warmup, per-client settings)
+├─ settings.py       # DeviceProfile & ClientSettings (atomic dump/load)
+├─ config.py         # default constants
+├─ exceptions.py     # typed errors (AuthError, SignatureError, RateLimited, OTPError, ...)
+├─ http.py           # curl_cffi wrapper, Set-Cookie msToken rotation, singleflight refresh, pacing
+├─ types.py          # Pydantic v2 models (User, Video, Comment, Music, Hashtag, ...)
+├─ extractors.py     # raw JSON → typed models (normalized across web + comment payloads)
+├─ utils.py          # session loaders, URL helpers, extract_video_id
 ├─ auth/
-│  ├─ captcha.py   # AntiCaptchaSolver + slider OpenCV solver
-│  ├─ cipher.py    # XOR cipher for login body (mix_mode=1)
-│  ├─ imap_otp.py  # Gmail/IMAP OTP poller
-│  └─ login.py     # Playwright-based login orchestrator
+│  ├─ ticketguard.py # ECDSA P-256 TicketGuard (65-byte raw pubkey, ASN.1 DER req_sign)
+│  ├─ http_login.py  # pure-HTTP regional passport discovery, login, IDV 2FA challenge/replay
+│  ├─ cipher.py      # XOR 0x05 login body cipher (mix_mode=1)
+│  ├─ captcha.py     # optional solver interface
+│  ├─ imap_otp.py    # Gmail/IMAP OTP poller
+│  └─ login.py       # Playwright browser-assisted fallback
 ├─ signer/
-│  ├─ worker.mjs   # Node JSON-RPC subprocess
-│  ├─ xbogus.js    # iamatef X-Bogus standalone
-│  └─ xgnarly/     # patched carcabot 5.1.3-ZTCA encoder
+│  ├─ __init__.py    # thread-safe JSON-RPC bridge to Node worker
+│  ├─ worker.mjs     # persistent Node signer (X-Bogus + X-Gnarly with POST body support)
+│  └─ ...            # X-Bogus & X-Gnarly implementation (private mirror)
 └─ mixins/
-   ├─ auth.py      # session load/dump
-   ├─ user.py      # user_detail, user_posts, user_reposts
-   ├─ feed.py      # fyp, preload, related
-   ├─ interact.py  # like/unlike, follow/unfollow, favorite/unfavorite
-   ├─ comment.py   # list, publish, delete, like/unlike
-   ├─ search.py    # general, users (WIP — needs more state)
-   ├─ hashtag.py   # detail, videos
-   ├─ music.py     # detail, videos
-   └─ upload.py    # 7-step upload pipeline (untested)
+   ├─ auth.py        # login, get_settings/set_settings/dump_settings/load_settings
+   ├─ user.py        # user_detail, user_posts, user_reposts, user_liked, user_followers/following, user_playlists, notifications, account_settings
+   ├─ feed.py        # fyp, preload, related, video_info, video_download
+   ├─ interact.py    # like/unlike, follow/unfollow, favorite/unfavorite
+   ├─ comment.py     # comments, comment_replies, comment, comment_delete, comment_like/unlike
+   ├─ direct.py      # direct_relations, direct_inbox_raw
+   ├─ search.py      # search, search_users
+   ├─ hashtag.py     # hashtag_detail, hashtag_videos
+   ├─ music.py       # music_detail, music_videos
+   └─ upload.py      # 7-step TOS upload pipeline, delete_video, visibility
 ```
 
-## Status (verified live against TikTok 2026-05-07)
+## Live verification status (2026-12-28)
 
-✅ Reads
-- `user_detail` — full profile + stats
-- `user_posts` — paginated video list
+Verified live against TikTok:
+- **Reads (15):** `user_detail`, `user_posts`, `user_reposts`, `user_liked`, `user_playlists`, `user_followers`, `user_following`, `fyp`, `related`, `video_info` (ID or URL), `video_download` (MP4 `ftyp` verified), `comments`, `comment_replies`, `hashtag_detail`, `hashtag_videos`, `music_detail`, `music_videos`, `search`, `search_users`.
+- **Passport / TicketGuard:** `POST /passport/web/region/` (`tt-ticket-guard-result: 0`, regional host discovery) and `POST /passport/web/user/login/` (pure-HTTP `TicketGuard` + `X-Gnarly(body)` + `mix_mode=1` accepted by gateway).
+- **Requires logged-in session to live-verify:** write endpoints (`like`, `follow`, `favorite`, `comment` writes, `upload`), `notifications`, `account_settings`, `direct_relations`, and protobuf DM schema decoding for `direct_inbox_raw`.
 
-✅ Writes
-- `like` / `unlike` — server status_code=0 confirmed
-- `follow` / `unfollow` — works
-- `favorite` / `unfavorite` — works
-
-⚠️ Endpoints needing more session state
-- `search` — returns 200 + empty body, needs `web_search_code` or session bootstrap
-
-🟡 Built but not live-tested
-- `comment` (publish/delete/like/list)
-- `hashtag` / `music` endpoints
-- `upload` (7-step TOS pipeline)
-
-❌ Programmatic login
-- Body XOR cipher reverse-engineered + tested ✓
-- Ticket-guard headers (ECDSA P-256 + DPoP JWT) NOT implemented
-- TikTok detects Playwright headless — current login.py works only with Brave-style fingerprint
-- Recommend: manual cookie export → library handles rest for ~6 months
-
-## Run tests
+## Run tests & lint
 
 ```bash
-.venv/bin/python -m pytest tests/
-# 19 passed
+.venv/bin/python -m pytest -v tests/
+.venv/bin/ruff check tiktokrapi/ tests/
 ```
 
 ## License

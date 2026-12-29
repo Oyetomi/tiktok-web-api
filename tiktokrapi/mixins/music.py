@@ -11,12 +11,12 @@ if TYPE_CHECKING:
 
 
 class MusicMixin:
-    self: "Client"
+    self: Client
 
-    def music_detail(self, music_id: str) -> dict:
+    def music_detail(self, music_id: str, *, language: str = "en") -> dict:
         return self.http.request(
             "/api/music/detail/",
-            params={"musicId": music_id},
+            params={"musicId": music_id, "language": language},
             from_page="music",
         )
 

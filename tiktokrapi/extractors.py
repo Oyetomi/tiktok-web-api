@@ -6,11 +6,34 @@ from typing import Any
 from .types import Comment, Hashtag, Music, User, UserStats, Video, VideoMeta, VideoStats
 
 
+def _extract_avatar_url(value: Any) -> str | None:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        urls = value.get("url_list")
+        if isinstance(urls, list) and urls and isinstance(urls[0], str):
+            return urls[0]
+        return None
+    return None
+
+
 def extract_user(data: dict[str, Any]) -> User:
-    # Handles both /api/user/detail/ shape and inline-author shape
+    # Handles /api/user/detail/, inline-author, and /api/comment/list/ shapes
     user_dict = data.get("user", data)
     stats_dict = data.get("stats") or data.get("statsV2")
     payload = {**user_dict}
+    if "id" not in payload and "uid" in payload:
+        payload["id"] = str(payload["uid"])
+    for key in (
+        "avatar_thumb",
+        "avatarThumb",
+        "avatar_medium",
+        "avatarMedium",
+        "avatar_larger",
+        "avatarLarger",
+    ):
+        if key in payload and not isinstance(payload[key], str):
+            payload[key] = _extract_avatar_url(payload[key])
     if stats_dict:
         payload["stats"] = UserStats.model_validate(stats_dict)
     return User.model_validate(payload)
@@ -23,7 +46,21 @@ def extract_video(data: dict[str, Any]) -> Video:
     if "music" in data and isinstance(data["music"], dict):
         payload["music"] = Music.model_validate(data["music"])
     if "video" in data and isinstance(data["video"], dict):
-        payload["video"] = VideoMeta.model_validate(data["video"])
+        vdict = dict(data["video"])
+        urls: list[str] = []
+        for bi in vdict.get("bitrateInfo") or []:
+            if isinstance(bi, dict):
+                play_obj = bi.get("PlayAddr") or {}
+                if isinstance(play_obj, dict):
+                    for u in play_obj.get("UrlList") or []:
+                        if isinstance(u, str) and u and u not in urls:
+                            urls.append(u)
+        for key in ("playAddr", "downloadAddr"):
+            u = vdict.get(key)
+            if isinstance(u, str) and u and u not in urls:
+                urls.append(u)
+        vdict["play_urls"] = urls
+        payload["video"] = VideoMeta.model_validate(vdict)
     if "stats" in data and isinstance(data["stats"], dict):
         payload["stats"] = VideoStats.model_validate(data["stats"])
     if "challenges" in data:

@@ -19,7 +19,7 @@ import asyncio
 import json
 import time
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any
 
 from ..exceptions import (
     AccountLocked,
@@ -31,7 +31,6 @@ from ..exceptions import (
 )
 from .captcha import CaptchaSolver, NoOpSolver
 from .imap_otp import IMAPOTPPoller
-
 
 # Map TikTok's surface messages → typed exceptions
 ERROR_MAP = [
@@ -49,7 +48,7 @@ ERROR_MAP = [
 ]
 
 
-async def _scrape_error(page) -> Optional[str]:
+async def _scrape_error(page) -> str | None:
     """Return any visible error/toast text on the login page."""
     selectors = [
         "[class*='error']",
@@ -73,7 +72,7 @@ async def _scrape_error(page) -> Optional[str]:
     return None
 
 
-def _classify_error(text: str) -> Optional[type]:
+def _classify_error(text: str) -> type | None:
     lower = text.lower()
     for needle, exc_cls in ERROR_MAP:
         if needle in lower:
@@ -87,11 +86,11 @@ async def _async_login(
     password: str,
     out_path: Path,
     captcha_solver: CaptchaSolver,
-    otp_poller: Optional[IMAPOTPPoller],
+    otp_poller: IMAPOTPPoller | None,
     headless: bool,
     timeout_ms: int,
     verbose: bool,
-    proxy: Optional[dict] = None,
+    proxy: dict | None = None,
 ) -> dict[str, str]:
     try:
         from playwright.async_api import async_playwright
@@ -126,7 +125,7 @@ async def _async_login(
         page.on("response", lambda resp: log(f"[browser xhr] {resp.status} {resp.url[:120]}") if "/api/" in resp.url or "/passport/" in resp.url else None)
 
         login_started_ts = time.time()
-        log(f"navigating to login page...")
+        log("navigating to login page...")
         await page.goto(
             "https://www.tiktok.com/login/phone-or-email/email",
             wait_until="networkidle",
@@ -217,7 +216,7 @@ async def _async_login(
                             f"captcha solver failed: {e}",
                             code="CaptchaSolverFailed",
                             surface_message=str(e),
-                        )
+                        ) from e
                     continue
 
             # OTP screen
@@ -242,8 +241,8 @@ async def _async_login(
                             f"OTP poll failed: {e}",
                             code="OTPPollFailed",
                             surface_message=str(e),
-                        )
-                    log(f"got OTP code, entering...")
+                        ) from e
+                    log("got OTP code, entering...")
                     await otp_input.fill(code)
                     await page.click("button:has-text('Next')")
                     continue
@@ -327,12 +326,12 @@ def login(
     username: str,
     password: str,
     out_path: str | Path = "session.json",
-    captcha_solver: Optional[CaptchaSolver] = None,
-    otp_poller: Optional[IMAPOTPPoller] = None,
+    captcha_solver: CaptchaSolver | None = None,
+    otp_poller: IMAPOTPPoller | None = None,
     headless: bool = False,
     timeout_ms: int = 180_000,
     verbose: bool = True,
-    proxy: Optional[Union[str, dict]] = None,
+    proxy: str | dict | None = None,
 ) -> dict[str, str]:
     """Programmatic login. Returns cookie dict, raises typed LoginError on failure.
 
@@ -355,7 +354,7 @@ def login(
         LoginError: anything else
     """
     # Normalize proxy: accept "user:pass@host:port" string OR Playwright dict
-    proxy_dict: Optional[dict] = None
+    proxy_dict: dict | None = None
     if proxy:
         if isinstance(proxy, dict):
             proxy_dict = proxy

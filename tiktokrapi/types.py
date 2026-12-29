@@ -1,7 +1,7 @@
 """Pydantic models for TikTok web API objects."""
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -21,20 +21,20 @@ class UserStats(_Base):
 
 class User(_Base):
     id: str
-    short_id: Optional[str] = Field(None, alias="shortId")
+    short_id: str | None = Field(None, alias="shortId")
     unique_id: str = Field(..., alias="uniqueId")
     nickname: str
     sec_uid: str = Field(..., alias="secUid")
-    avatar_thumb: Optional[str] = Field(None, alias="avatarThumb")
-    avatar_medium: Optional[str] = Field(None, alias="avatarMedium")
-    avatar_larger: Optional[str] = Field(None, alias="avatarLarger")
-    signature: Optional[str] = ""
+    avatar_thumb: str | None = Field(None, alias="avatarThumb")
+    avatar_medium: str | None = Field(None, alias="avatarMedium")
+    avatar_larger: str | None = Field(None, alias="avatarLarger")
+    signature: str | None = ""
     verified: bool = False
     private_account: bool = Field(False, alias="privateAccount")
-    region: Optional[str] = None
+    region: str | None = None
     is_under_age_18: bool = Field(False, alias="isUnderAge18")
-    create_time: Optional[int] = Field(None, alias="createTime")
-    stats: Optional[UserStats] = None
+    create_time: int | None = Field(None, alias="createTime")
+    stats: UserStats | None = None
 
 
 class VideoStats(_Base):
@@ -50,24 +50,25 @@ class VideoMeta(_Base):
     height: int = 0
     width: int = 0
     duration: int = 0
-    ratio: Optional[str] = None
-    cover: Optional[str] = None
-    origin_cover: Optional[str] = Field(None, alias="originCover")
-    dynamic_cover: Optional[str] = Field(None, alias="dynamicCover")
-    play_addr: Optional[str] = Field(None, alias="playAddr")
-    download_addr: Optional[str] = Field(None, alias="downloadAddr")
+    ratio: str | None = None
+    cover: str | None = None
+    origin_cover: str | None = Field(None, alias="originCover")
+    dynamic_cover: str | None = Field(None, alias="dynamicCover")
+    play_addr: str | None = Field(None, alias="playAddr")
+    download_addr: str | None = Field(None, alias="downloadAddr")
+    play_urls: list[str] = Field(default_factory=list)
     bitrate: int = 0
-    format: Optional[str] = None
+    format: str | None = None
 
 
 class Music(_Base):
     id: str
     title: str
-    play_url: Optional[str] = Field(None, alias="playUrl")
-    cover_thumb: Optional[str] = Field(None, alias="coverThumb")
-    cover_medium: Optional[str] = Field(None, alias="coverMedium")
-    cover_large: Optional[str] = Field(None, alias="coverLarge")
-    author_name: Optional[str] = Field(None, alias="authorName")
+    play_url: str | None = Field(None, alias="playUrl")
+    cover_thumb: str | None = Field(None, alias="coverThumb")
+    cover_medium: str | None = Field(None, alias="coverMedium")
+    cover_large: str | None = Field(None, alias="coverLarge")
+    author_name: str | None = Field(None, alias="authorName")
     duration: int = 0
     original: bool = False
 
@@ -75,7 +76,7 @@ class Music(_Base):
 class Hashtag(_Base):
     id: str = ""
     name: str = Field("", alias="hashtagName")
-    title: Optional[str] = None
+    title: str | None = None
 
 
 class Video(_Base):
@@ -83,9 +84,9 @@ class Video(_Base):
     desc: str = ""
     create_time: int = Field(0, alias="createTime")
     author: User
-    music: Optional[Music] = None
-    video: Optional[VideoMeta] = None
-    stats: Optional[VideoStats] = None
+    music: Music | None = None
+    video: VideoMeta | None = None
+    stats: VideoStats | None = None
     hashtags: list[Hashtag] = []
     is_ad: bool = Field(False, alias="isAd")
     duet_enabled: bool = Field(True, alias="duetEnabled")
@@ -101,13 +102,13 @@ class Comment(_Base):
     create_time: int = Field(0, alias="create_time")
     digg_count: int = Field(0, alias="digg_count")
     reply_comment_total: int = Field(0, alias="reply_comment_total")
-    user: Optional[User] = None
+    user: User | None = None
     user_digged: int = Field(0, alias="user_digged")
 
 
 class Page(_Base):
     """Cursor-paginated result envelope."""
     items: list[Any] = []
-    cursor: Optional[int] = 0
+    cursor: int | None = 0
     has_more: bool = Field(False, alias="hasMore")
-    total: Optional[int] = None
+    total: int | None = None

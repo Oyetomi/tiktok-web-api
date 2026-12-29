@@ -8,7 +8,7 @@ if TYPE_CHECKING:
 
 
 class InteractMixin:
-    self: "Client"
+    self: Client
 
     def like(self, aweme_id: str) -> dict:
         return self.http.request(

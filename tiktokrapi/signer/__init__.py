@@ -7,7 +7,7 @@ import os
 import subprocess
 import threading
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from ..exceptions import SignerError
 
@@ -28,7 +28,7 @@ class Signer:
         self.ua = ua
         self._lock = threading.Lock()
         self._next_id = 0
-        self._proc: Optional[subprocess.Popen] = None
+        self._proc: subprocess.Popen | None = None
         self._spawn(node_path, startup_timeout)
         atexit.register(self.close)
 
@@ -76,12 +76,20 @@ class Signer:
             raise SignerError(resp.get("error", "unknown signer error"))
         return resp
 
-    def sign(self, url: str, *, counters: Optional[dict] = None, ubcode: int = 8) -> str:
+    def sign(
+        self,
+        url: str,
+        *,
+        body: str = "",
+        counters: dict | None = None,
+        ubcode: int = 8,
+    ) -> str:
         """Append X-Bogus + X-Gnarly to URL. Returns signed URL."""
         resp = self._rpc(
             "sign",
             url=url,
             ua=self.ua,
+            body=body or "",
             counters=counters or {"totalXHRRequests": 150, "totalFetchRequests": 82,
                                     "interceptedXHRRequests": 50, "interceptedFetchRequests": 31},
             ubcode=ubcode,

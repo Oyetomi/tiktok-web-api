@@ -23,12 +23,13 @@ def build_login_body(
     password: str,
     *,
     aid: int = 1459,
-    region: str = "NG",
+    region: str = "US",
     language: str = "en",
-    locale: str = "en-GB",
+    locale: str = "en-US",
     device_id: str = "",
     is_sso: bool = False,
     account_sdk_source: str = "web",
+    field_name: str = "username",
 ) -> str:
     """Build URL-encoded body for POST /passport/web/user/login/.
 
@@ -38,7 +39,7 @@ def build_login_body(
 
     return urlencode({
         "mix_mode": "1",
-        "username": encode_credential(username),
+        field_name: encode_credential(username),
         "password": encode_credential(password),
         "aid": str(aid),
         "is_sso": str(is_sso).lower(),

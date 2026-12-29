@@ -36,7 +36,7 @@ import string
 import uuid
 import zlib
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 
 from .. import config
 from ..exceptions import UploadError
@@ -71,15 +71,15 @@ def _crc32_hex(data: bytes) -> str:
 
 
 class UploadMixin:
-    self: "Client"
+    self: Client
 
     def upload(
         self,
         video_path: str | Path,
         caption: str = "",
         *,
-        text_extra: Optional[list[dict]] = None,
-        markup_text: Optional[str] = None,
+        text_extra: list[dict] | None = None,
+        markup_text: str | None = None,
         visibility: int = 0,  # 0=public, 1=friends, 2=private
         allow_comment: bool = True,
         allow_duet: bool = True,
@@ -145,11 +145,10 @@ class UploadMixin:
         )
         try:
             proj = pr.json()
-        except Exception:
-            raise UploadError(f"project create non-JSON: {pr.status_code} {pr.text[:200]}")
-        if "project" not in proj:
+        except Exception as e:
+            raise UploadError(f"project create non-JSON: {pr.status_code} {pr.text[:200]}") from e
+        if "project" not in proj or "project_id" not in proj["project"]:
             raise UploadError(f"project create failed: {proj}")
-        project_id = proj["project"]["project_id"]
 
         # Step 2: get upload auth (AWS SigV4 creds)
         auth_resp = self.http.request(

@@ -1,20 +1,131 @@
-"""Session loading. Programmatic login NOT supported (TikTok demands captcha + email OTP)."""
+"""Session & settings persistence mixin (instagrapi-style)."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Literal
 
+from ..auth.browser_login import browser_login
+from ..auth.http_login import IDVChallenge, http_login
+from ..auth.ticketguard import TicketGuard
+from ..exceptions import LoginRateLimited
+from ..settings import ClientSettings
 from ..utils import dump_session, load_session
 
 if TYPE_CHECKING:
     from .. import Client
+    from ..auth.imap_otp import IMAPOTPPoller
 
 
 class AuthMixin:
-    self: "Client"
+    self: Client
+
+    def login(
+        self,
+        username: str,
+        password: str,
+        *,
+        method: Literal["auto", "http", "browser"] = "auto",
+        passport_ticket: str | None = None,
+        challenge_handler: Callable[[IDVChallenge], str | None] | None = None,
+        verification_code_handler: Callable[[Any], str | None] | None = None,
+        otp_poller: IMAPOTPPoller | None = None,
+        headless: bool = False,
+        browser_path: str | None = None,
+        profile_dir: str | Path | None = None,
+    ) -> dict[str, Any]:
+        """Log into TikTok and populate this Client's session cookies + settings.
+
+        Modes:
+          - `method="http"`: pure HTTP (`TicketGuard` + regional discovery + XOR cipher + 2FA).
+          - `method="browser"`: zero-dependency real Chrome/Brave over CDP (runs `webmssdk.js` natively).
+          - `method="auto"` (default): tries pure HTTP first; if TikTok returns a risk-block
+            (`LoginRateLimited` / `code=7`), automatically falls back to real Chrome/Brave CDP.
+        """
+        if method in ("auto", "http"):
+            try:
+                return http_login(
+                    self,
+                    username,
+                    password,
+                    passport_ticket=passport_ticket,
+                    challenge_handler=challenge_handler,
+                    verification_code_handler=verification_code_handler,
+                    otp_poller=otp_poller,
+                )
+            except LoginRateLimited:
+                if method == "http":
+                    raise
+
+        settings = browser_login(
+            username,
+            password,
+            browser_path=browser_path,
+            profile_dir=profile_dir,
+            headless=headless,
+            proxy=self.proxy,
+            otp_poller=otp_poller,
+            verification_code_handler=verification_code_handler,
+        )
+        self.set_settings(settings)
+        if self.settings_path:
+            self.dump_settings(self.settings_path)
+        return {"cookies": len(settings.cookies), "sessionid_present": "sessionid" in settings.cookies}
+
+    def get_settings(self) -> dict[str, Any]:
+        """Return full serializable settings dict (cookies, device, IDs, proxy, delay, TicketGuard)."""
+        tg = getattr(self, "ticket_guard", None)
+        return ClientSettings(
+            cookies=dict(self.http.cookies if hasattr(self, "http") and self.http else self.cookies),
+            device=self.device.model_copy(),
+            device_id=self.device_id,
+            verify_fp=self.verify_fp,
+            odin_id=self.odin_id,
+            proxy=self.proxy,
+            delay_range=self.delay_range,
+            ticket_guard_private_key_pem=tg.private_key_pem if tg else None,
+            ticket_guard_ticket=tg.ticket if tg else "",
+            ticket_guard_ts_sign=tg.ts_sign if tg else "",
+        ).model_dump(mode="json")
+
+    def set_settings(self, settings: dict[str, Any] | ClientSettings) -> ClientSettings:
+        """Apply a settings dict or ClientSettings object to this live Client."""
+        parsed = (
+            settings
+            if isinstance(settings, ClientSettings)
+            else ClientSettings.model_validate(settings)
+        )
+        self.cookies = dict(parsed.cookies)
+        self.device_id = parsed.device_id
+        self.verify_fp = parsed.verify_fp or self.cookies.get("s_v_web_id", "")
+        self.odin_id = parsed.odin_id
+        self.delay_range = parsed.delay_range
+        self.ticket_guard = TicketGuard(
+            private_key_pem=parsed.ticket_guard_private_key_pem,
+            ticket=parsed.ticket_guard_ticket,
+            ts_sign=parsed.ticket_guard_ts_sign,
+        )
+        self.set_device(parsed.device)
+        if hasattr(self, "http") and self.http is not None:
+            self.http.cookies = dict(self.cookies)
+            self.http.session.cookies.clear()
+            self.http.session.cookies.update(self.cookies)
+            self.http.delay_range = self.delay_range
+            self.http.set_proxy(parsed.proxy)
+        self.proxy = parsed.proxy
+        return parsed
+
+    def dump_settings(self, path: str | Path) -> Path:
+        """Atomically persist full client settings (cookies + device + IDs) to JSON."""
+        return ClientSettings.model_validate(self.get_settings()).dump(path)
+
+    def load_settings(self, path: str | Path) -> ClientSettings:
+        """Load settings.json (or legacy Cookie-Editor session.json) into this Client."""
+        parsed = ClientSettings.load(path)
+        return self.set_settings(parsed)
 
     def load_session(self, path: str | Path) -> None:
-        """Load cookies from a Playwright/browser export."""
+        """Load cookies from a Playwright/browser export or settings file."""
         cookies = load_session(path)
         self.cookies = cookies
         if hasattr(self, "http") and self.http is not None:

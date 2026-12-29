@@ -92,3 +92,42 @@ def test_non_json_raises_invalid_response():
     c = make_client([FakeResponse(text="<html>WAF</html>")])
     with pytest.raises(exceptions.InvalidResponse):
         c.request("/api/post/item_list/", params={"secUid": "X"})
+
+
+def test_token_reject_invokes_on_refresh_when_mstoken_unchanged():
+    refreshed = []
+
+    def do_refresh():
+        refreshed.append(True)
+        c.cookies["msToken"] = "WARMUP_TOKEN"
+
+    c = make_client([
+        FakeResponse(text=""),
+        FakeResponse(text='{"ok":1}'),
+    ])
+    c._on_refresh = do_refresh
+    out = c.request("/api/post/item_list/", params={"secUid": "X"})
+    assert out == {"ok": 1}
+    assert refreshed == [True]
+    assert c.cookies["msToken"] == "WARMUP_TOKEN"
+
+
+def test_set_proxy_updates_session():
+    c = make_client([])
+    c.set_proxy("http://user:pass@127.0.0.1:8080")
+    assert c.proxy == "http://user:pass@127.0.0.1:8080"
+    assert c.session.proxies == {
+        "http": "http://user:pass@127.0.0.1:8080",
+        "https": "http://user:pass@127.0.0.1:8080",
+    }
+    c.set_proxy(None)
+    assert c.session.proxies == {}
+
+
+def test_x_ms_token_header_rotates_mstoken():
+    resp = FakeResponse(text='{"ok":1}')
+    resp.headers = {"X-Ms-Token": "HEADER_MS_TOKEN_123"}
+    c = make_client([resp])
+    c.request("/api/post/item_list/", params={"secUid": "X"})
+    assert c.cookies["msToken"] == "HEADER_MS_TOKEN_123"
+    assert len(c._cb_calls) == 1

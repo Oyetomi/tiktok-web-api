@@ -13,7 +13,7 @@ from __future__ import annotations
 import base64
 import time
 from abc import ABC, abstractmethod
-from typing import Any, Optional
+from typing import Any
 
 import httpx
 
@@ -23,7 +23,7 @@ class CaptchaSolver(ABC):
 
     @abstractmethod
     def solve_image_to_coords(
-        self, image_bytes: bytes, prompt: Optional[str] = None
+        self, image_bytes: bytes, prompt: str | None = None
     ) -> list[tuple[int, int]]:
         """Return list of (x, y) click points for shape/icon-pick captchas."""
 
@@ -90,7 +90,7 @@ class AntiCaptchaSolver(CaptchaSolver):
         raise TimeoutError(f"anti-captcha timed out after {self.timeout}s")
 
     def solve_image_to_coords(
-        self, image_bytes: bytes, prompt: Optional[str] = None
+        self, image_bytes: bytes, prompt: str | None = None
     ) -> list[tuple[int, int]]:
         body_b64 = base64.b64encode(image_bytes).decode()
         task: dict[str, Any] = {

@@ -23,7 +23,7 @@ _WEB_SEARCH_CODE = json.dumps({
 
 
 class SearchMixin:
-    self: "Client"
+    self: Client
 
     def search(self, keyword: str, *, cursor: int = 0, count: int = 12) -> dict:
         """General search (videos + users + sounds + hashtags)."""

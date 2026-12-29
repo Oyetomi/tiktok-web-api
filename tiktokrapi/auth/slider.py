@@ -8,8 +8,6 @@ Requires `opencv-python-headless` + `numpy`.
 """
 from __future__ import annotations
 
-from typing import Optional
-
 try:
     import cv2  # type: ignore
     import numpy as np  # type: ignore

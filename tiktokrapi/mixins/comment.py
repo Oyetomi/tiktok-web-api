@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 
 
 class CommentMixin:
-    self: "Client"
+    self: Client
 
     def comments(
         self, aweme_id: str, *, count: int = 20, cursor: int = 0
@@ -22,6 +22,23 @@ class CommentMixin:
             from_page="video",
         )
         items = [extract_comment(c) for c in data.get("comments", []) if c]
+        return items, int(data.get("cursor", 0)), bool(data.get("has_more", 0))
+
+    def comment_replies(
+        self, aweme_id: str, comment_id: str, *, count: int = 20, cursor: int = 0
+    ) -> tuple[list[Comment], int, bool]:
+        """List replies to a specific comment. Returns (replies, next_cursor, has_more)."""
+        data = self.http.request(
+            "/api/comment/list/reply/",
+            params={
+                "item_id": aweme_id,
+                "comment_id": comment_id,
+                "count": count,
+                "cursor": cursor,
+            },
+            from_page="video",
+        )
+        items = [extract_comment(c) for c in (data.get("comments") or []) if c]
         return items, int(data.get("cursor", 0)), bool(data.get("has_more", 0))
 
     def comment(self, aweme_id: str, text: str) -> dict:

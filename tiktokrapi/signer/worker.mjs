@@ -25,10 +25,10 @@ function send(obj) {
     process.stdout.write(JSON.stringify(obj) + "\n");
 }
 
-function sign(url, ua, counters = {}, ubcode = 8) {
+function sign(url, ua, counters = {}, ubcode = 8, body = "") {
     const queryStr = url.split("?")[1] || "";
     const xb = xbogus(url, ua);
-    const xg = xgnarly(queryStr, "", ua, counters, { ubcode, sdkVersion: "1.0.0.368" });
+    const xg = xgnarly(queryStr, body || "", ua, counters, { ubcode, sdkVersion: "1.0.0.368" });
     const sep = url.includes("?") ? "&" : "?";
     const signedUrl = `${url}${sep}X-Bogus=${xb}&X-Gnarly=${xg}`;
     return { xBogus: xb, xGnarly: xg, signedUrl };
@@ -50,7 +50,7 @@ rl.on("line", (line) => {
             send({ id, ok: true, pong: true });
         } else if (method === "sign") {
             if (!req.url || !req.ua) throw new Error("missing url or ua");
-            const out = sign(req.url, req.ua, req.counters, req.ubcode);
+            const out = sign(req.url, req.ua, req.counters, req.ubcode, req.body);
             send({ id, ok: true, ...out });
         } else {
             throw new Error("unknown method: " + method);

@@ -1,60 +1,93 @@
 """HTTP layer — curl_cffi session + signed-request orchestration with auto-refresh."""
 from __future__ import annotations
 
+import contextlib
+import random
 import threading
-from typing import Any, Optional
+import time
+from collections.abc import Callable
+from typing import Any
 
 from curl_cffi import requests as curl_requests
 
 from . import config, exceptions
+from .settings import DeviceProfile
 from .signer import Signer
 from .utils import merge_url
 
 
 class HttpClient:
     """Cookie-bearing curl_cffi session with chrome impersonation, auto-signing,
-    Set-Cookie msToken propagation, and singleflight refresh-on-rejection."""
+    Set-Cookie msToken propagation, jittered pacing, and singleflight refresh-on-rejection."""
 
     def __init__(
         self,
         cookies: dict[str, str],
         signer: Signer,
-        proxy: Optional[str] = None,
-        impersonate: str = config.IMPERSONATE,
-        ua: str = config.UA,
-        on_cookie_change: Optional[callable] = None,
+        proxy: str | None = None,
+        impersonate: str | None = None,
+        ua: str | None = None,
+        on_cookie_change: Callable[[dict[str, str]], None] | None = None,
+        device: DeviceProfile | None = None,
+        delay_range: tuple[float, float] | None = None,
+        on_refresh: Callable[[], None] | None = None,
     ):
         self.cookies = dict(cookies)
         self.signer = signer
-        self.ua = ua
-        self.session = curl_requests.Session(impersonate=impersonate)
+        self.device = device.model_copy() if device is not None else DeviceProfile()
+        if ua is not None:
+            self.device.ua = ua
+        if impersonate is not None:
+            self.device.impersonate = impersonate
+        self.ua = self.device.ua
+        self.delay_range = delay_range
+        self.proxy = proxy
+
+        self.session = curl_requests.Session(impersonate=self.device.impersonate)
         self.session.cookies.update(cookies)
         if proxy:
-            self.session.proxies = {"http": proxy, "https": proxy}
+            self.set_proxy(proxy)
+
         # singleflight refresh lock — only one thread refreshes at a time
         self._refresh_lock = threading.RLock()
-        self._on_cookie_change = on_cookie_change  # callback for atomic persistence
+        self._on_cookie_change = on_cookie_change
+        self._on_refresh = on_refresh
+        self._last_request_ts: float | None = None
+
+    def set_proxy(self, proxy: str | None) -> None:
+        self.proxy = proxy
+        if proxy:
+            self.session.proxies = {"http": proxy, "https": proxy}
+        else:
+            self.session.proxies = {}
 
     @property
     def ms_token(self) -> str:
         return self.cookies.get("msToken", "")
 
+    @property
+    def is_logged_in(self) -> bool:
+        return bool(self.cookies.get("sessionid") or self.cookies.get("sid_tt"))
+
     def _ingest_set_cookie(self, response) -> bool:
-        """Pull fresh cookies (especially msToken) from response into our jar.
+        """Pull fresh cookies (especially msToken) from Set-Cookie and X-Ms-Token headers.
         Returns True if msToken changed."""
-        old_ms = self.cookies.get("msToken")
         changed = False
         for cookie in response.cookies.jar:
-            # curl_cffi stores cookies with full attributes; we only care name/value
             if cookie.value and cookie.value != self.cookies.get(cookie.name):
                 self.cookies[cookie.name] = cookie.value
                 if cookie.name == "msToken":
                     changed = True
+        headers = getattr(response, "headers", None) or {}
+        for hk, hv in headers.items():
+            if hk.lower() == "x-ms-token" and hv and hv != self.cookies.get("msToken"):
+                self.cookies["msToken"] = hv
+                with contextlib.suppress(Exception):
+                    self.session.cookies.set("msToken", hv, domain=".tiktok.com", path="/")
+                changed = True
         if changed and self._on_cookie_change:
-            try:
+            with contextlib.suppress(Exception):
                 self._on_cookie_change(self.cookies)
-            except Exception:
-                pass
         return changed
 
     def _is_token_reject(self, response) -> bool:
@@ -64,33 +97,42 @@ class HttpClient:
         body = response.content or b""
         return len(body) == 0
 
+    def _maybe_delay(self) -> None:
+        if not self.delay_range:
+            return
+        low, high = self.delay_range
+        if self._last_request_ts is not None and high > 0:
+            time.sleep(random.uniform(max(0.0, low), max(low, high)))
+        self._last_request_ts = time.monotonic()
+
     def _base_params(self, **overrides: Any) -> dict[str, str]:
         """Standard query params present on every signed call."""
+        d = self.device
         p = {
             "aid": config.AID,
-            "app_language": config.APP_LANGUAGE,
+            "app_language": d.app_language,
             "app_name": config.APP_NAME,
-            "browser_language": config.BROWSER_LANGUAGE,
-            "browser_name": config.BROWSER_NAME,
+            "browser_language": d.browser_language,
+            "browser_name": d.browser_name,
             "browser_online": "true",
-            "browser_platform": config.BROWSER_PLATFORM,
-            "browser_version": config.BROWSER_VERSION,
+            "browser_platform": d.browser_platform,
+            "browser_version": d.browser_version,
             "channel": config.CHANNEL,
             "cookie_enabled": "true",
             "data_collection_enabled": "true",
-            "device_platform": config.DEVICE_PLATFORM,
+            "device_platform": d.device_platform,
             "focus_state": "true",
             "history_len": "5",
             "is_fullscreen": "false",
             "is_page_visible": "true",
-            "os": config.OS,
-            "priority_region": config.PRIORITY_REGION,
-            "region": config.REGION,
-            "screen_height": str(config.SCREEN_HEIGHT),
-            "screen_width": str(config.SCREEN_WIDTH),
-            "tz_name": config.TZ_NAME,
-            "user_is_login": "true",
-            "webcast_language": config.WEBCAST_LANGUAGE,
+            "os": d.os,
+            "priority_region": d.priority_region,
+            "region": d.region,
+            "screen_height": str(d.screen_height),
+            "screen_width": str(d.screen_width),
+            "tz_name": d.tz_name,
+            "user_is_login": "true" if self.is_logged_in else "false",
+            "webcast_language": d.webcast_language,
         }
         p.update({k: str(v) for k, v in overrides.items()})
         return p
@@ -100,9 +142,9 @@ class HttpClient:
         path: str,
         params: dict[str, Any],
         from_page: str,
-        device_id: Optional[str],
-        verify_fp: Optional[str],
-        odin_id: Optional[str],
+        device_id: str | None,
+        verify_fp: str | None,
+        odin_id: str | None,
     ) -> str:
         base = self._base_params(from_page=from_page)
         if device_id:
@@ -116,7 +158,7 @@ class HttpClient:
             base["msToken"] = self.ms_token
         return merge_url(f"{config.API_BASE}{path}", base)
 
-    def _send_once(self, method: str, signed_url: str, headers: dict, body: Optional[str]):
+    def _send_once(self, method: str, signed_url: str, headers: dict, body: str | None):
         """One transport-level send. Returns raw response."""
         return self.session.request(
             method, signed_url, headers=headers, data=body, timeout=config.DEFAULT_TIMEOUT
@@ -127,38 +169,43 @@ class HttpClient:
         path: str,
         *,
         method: str = "GET",
-        params: Optional[dict[str, Any]] = None,
+        params: dict[str, Any] | None = None,
         from_page: str = "fyp",
-        device_id: Optional[str] = None,
-        verify_fp: Optional[str] = None,
-        odin_id: Optional[str] = None,
-        referer: Optional[str] = None,
+        device_id: str | None = None,
+        verify_fp: str | None = None,
+        odin_id: str | None = None,
+        referer: str | None = None,
         sign: bool = True,
-        body: Optional[str] = None,
+        body: str | None = None,
         _retried: bool = False,
     ) -> dict[str, Any]:
         """Build, sign, send, parse one TikTok API request.
 
         Pipeline:
-          1. Build URL with current msToken from jar.
-          2. Sign URL.
-          3. Send. Always ingest Set-Cookie from response (even on success — token rotates).
-          4. If response is token-reject (200/empty), singleflight refresh ONCE and retry.
-          5. Parse JSON or raise typed error.
+          1. Optional jittered pacing delay.
+          2. Build URL with current msToken from jar.
+          3. Sign URL.
+          4. Send. Always ingest Set-Cookie from response (even on success — token rotates).
+          5. If response is token-reject (200/empty), singleflight refresh ONCE and retry.
+          6. Parse JSON or raise typed error.
         """
         if not path.startswith("/"):
             path = "/" + path
         params = dict(params or {})
 
+        if not _retried:
+            self._maybe_delay()
+
+        ms_before = self.ms_token
         url = self._build_url(path, params, from_page, device_id, verify_fp, odin_id)
         if sign:
-            url = self.signer.sign(url)
+            url = self.signer.sign(url, body=body or "")
 
         headers = {
             "User-Agent": self.ua,
             "Referer": referer or config.ROOT_REFERER,
             "Accept": "*/*",
-            "Accept-Language": "en-GB,en;q=0.9",
+            "Accept-Language": f"{self.device.browser_language},en;q=0.9",
         }
         if method == "POST" and self.cookies.get("tt_csrf_token"):
             headers["tt-csrf-token"] = self.cookies["tt_csrf_token"]
@@ -179,15 +226,9 @@ class HttpClient:
                     "200 with empty body — signature rejected after refresh retry. "
                     "msToken expired or session invalid."
                 )
-            # Singleflight refresh: another thread may have just refreshed
             with self._refresh_lock:
-                # Refresh by hitting a cheap endpoint that's known to mint a fresh msToken
-                # via Set-Cookie. We use the same endpoint we just failed on but with the
-                # latest msToken from the jar — if another thread refreshed, we'll succeed.
-                # If we're alone, the request will likely return another empty body, but
-                # the mere act of contacting the server may rotate the cookie via the
-                # Set-Cookie path on the SECOND attempt below.
-                pass
+                if self.ms_token == ms_before and self._on_refresh is not None:
+                    self._on_refresh()
             return self.request(
                 path,
                 method=method,

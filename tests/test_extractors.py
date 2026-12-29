@@ -60,3 +60,29 @@ def test_comment_with_user():
     assert c.cid == "987"
     assert c.text == "great"
     assert c.user.unique_id == "u1"
+
+
+def test_comment_with_live_comment_user_shape():
+    c = extract_comment({
+        "cid": "988",
+        "text": "nice",
+        "aweme_id": "7721813467463978271",
+        "create_time": 1778000001,
+        "digg_count": 2,
+        "user": {
+            "uid": "6727580142594638850",
+            "unique_id": "khanzadah222",
+            "nickname": "User",
+            "sec_uid": "MS4wLjABAAAA",
+            "avatar_thumb": {
+                "uri": "tos-alisg-avt-0068/abc",
+                "url_list": ["https://cdn.example.com/a.jpg", "https://cdn.example.com/b.jpg"],
+                "url_prefix": None,
+            },
+        },
+    })
+    assert c.cid == "988"
+    assert c.user.id == "6727580142594638850"
+    assert c.user.unique_id == "khanzadah222"
+    assert c.user.sec_uid == "MS4wLjABAAAA"
+    assert c.user.avatar_thumb == "https://cdn.example.com/a.jpg"

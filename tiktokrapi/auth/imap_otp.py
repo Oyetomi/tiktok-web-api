@@ -14,8 +14,6 @@ import imaplib
 import re
 import time
 from email import message_from_bytes
-from typing import Optional
-
 
 CODE_PATTERN = re.compile(r"\b(\d{6})\b")
 
@@ -41,7 +39,7 @@ class IMAPOTPPoller:
         subject_contains: str = "verification",
         timeout: float = 90.0,
         poll_interval: float = 3.0,
-        since_ts: Optional[float] = None,
+        since_ts: float | None = None,
     ) -> str:
         """Poll inbox until TikTok's verification email arrives. Return 6-digit code."""
         deadline = time.time() + timeout
@@ -58,7 +56,7 @@ class IMAPOTPPoller:
                 continue
         raise TimeoutError(f"no OTP from {sender} within {timeout}s")
 
-    def _check_once(self, sender: str, subject_contains: str, cutoff: float) -> Optional[str]:
+    def _check_once(self, sender: str, subject_contains: str, cutoff: float) -> str | None:
         with imaplib.IMAP4_SSL(self.host, self.port) as imap:
             imap.login(self.email, self.password)
             imap.select("INBOX")

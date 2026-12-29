@@ -1,15 +1,19 @@
 """tiktokrapi — modern TikTok web API client."""
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 from pathlib import Path
-from typing import Optional
 
 from . import config, exceptions
+from .auth.cdp import harvest_cdp_settings
+from .auth.http_login import IDVChallenge
+from .auth.ticketguard import TicketGuard
 from .http import HttpClient
 from .mixins.auth import AuthMixin
 from .mixins.comment import CommentMixin
+from .mixins.direct import DirectMixin
 from .mixins.feed import FeedMixin
 from .mixins.hashtag import HashtagMixin
 from .mixins.interact import InteractMixin
@@ -17,20 +21,28 @@ from .mixins.music import MusicMixin
 from .mixins.search import SearchMixin
 from .mixins.upload import UploadMixin
 from .mixins.user import UserMixin
+from .settings import ClientSettings, DeviceProfile
 from .signer import Signer
-from .utils import dump_session, load_session, random_device_id
+from .utils import random_device_id
 
 __version__ = "0.1.0"
 
-__all__ = ["Client", "exceptions", "config"]
+__all__ = [
+    "Client",
+    "ClientSettings",
+    "DeviceProfile",
+    "IDVChallenge",
+    "TicketGuard",
+    "exceptions",
+    "config",
+]
 
 
 def _atomic_write_session(path: Path, cookies: dict[str, str]) -> None:
-    """Write session.json atomically: temp file + rename. Survives crashes."""
+    """Write legacy Cookie-Editor session.json atomically: temp file + rename."""
     tmp_fd, tmp_path = tempfile.mkstemp(prefix=".session_", suffix=".json", dir=path.parent)
     try:
         with os.fdopen(tmp_fd, "w") as f:
-            import json
             arr = [
                 {"name": k, "value": v, "domain": ".tiktok.com", "path": "/"}
                 for k, v in cookies.items()
@@ -49,58 +61,87 @@ class Client(
     FeedMixin,
     InteractMixin,
     CommentMixin,
+    DirectMixin,
     SearchMixin,
     HashtagMixin,
     MusicMixin,
     UploadMixin,
 ):
-    """TikTok web client.
+    """TikTok web client (instagrapi-style).
 
     Usage:
-        c = Client.from_session("session.json")
-        videos, cursor, has_more = c.user_posts("MS4wLj...secUid")
-        c.like(videos[0].id)
+        cl = Client()  # anonymous reads work out of the box
+        user = cl.user_detail(unique_id="khaby.lame")
 
-    Token rotation:
-        Set-Cookie msToken from every accepted response auto-updates the in-memory jar.
-        If `session_path` is set (via from_session), updates are persisted atomically.
-        On token-shaped failure (200 + empty body), one refresh-and-retry is attempted
-        under a singleflight lock before raising SignatureError.
+        cl = Client.from_settings("settings.json")  # or Client.from_session("session.json")
+        videos, cursor, has_more = cl.user_posts(user.sec_uid)
+        cl.like(videos[0].id)
+        cl.dump_settings("settings.json")
     """
 
     def __init__(
         self,
-        cookies: dict[str, str],
+        cookies: dict[str, str] | None = None,
         *,
-        device_id: Optional[str] = None,
-        verify_fp: Optional[str] = None,
-        proxy: Optional[str] = None,
-        ua: str = config.UA,
+        settings: ClientSettings | None = None,
+        device: DeviceProfile | None = None,
+        device_id: str | None = None,
+        verify_fp: str | None = None,
+        odin_id: str | None = None,
+        proxy: str | None = None,
+        delay_range: tuple[float, float] | None = None,
+        ua: str | None = None,
         node_path: str = "node",
-        session_path: Optional[Path] = None,
+        session_path: Path | None = None,
+        settings_path: Path | None = None,
         warmup: bool = True,
     ):
-        self.cookies = dict(cookies)
-        self.device_id = device_id or random_device_id()
-        self.verify_fp = verify_fp or cookies.get("s_v_web_id", "")
-        self.ua = ua
-        self.session_path = Path(session_path) if session_path else None
-        self.signer = Signer(ua, node_path=node_path)
+        base = settings.model_copy(deep=True) if settings is not None else ClientSettings()
+        merged_cookies = dict(base.cookies)
+        if cookies:
+            merged_cookies.update(cookies)
 
-        # Cookie change callback — atomic persistence if session_path set
+        self.device = (device or base.device).model_copy()
+        if ua is not None:
+            self.device.ua = ua
+
+        self.cookies = merged_cookies
+        self.device_id = device_id or base.device_id or random_device_id()
+        self.verify_fp = verify_fp or base.verify_fp or self.cookies.get("s_v_web_id", "")
+        self.odin_id = odin_id or base.odin_id or ""
+        self.proxy = proxy if proxy is not None else base.proxy
+        self.delay_range = delay_range if delay_range is not None else base.delay_range
+        self.ua = self.device.ua
+        self.session_path = Path(session_path) if session_path else None
+        self.settings_path = Path(settings_path) if settings_path else None
+        self.ticket_guard = TicketGuard(
+            private_key_pem=base.ticket_guard_private_key_pem,
+            ticket=base.ticket_guard_ticket,
+            ts_sign=base.ticket_guard_ts_sign,
+        )
+        self.signer = Signer(self.ua, node_path=node_path)
+
         on_change = None
-        if self.session_path:
+        if self.settings_path or self.session_path:
             def on_change(updated_cookies: dict[str, str]) -> None:
-                self.cookies = updated_cookies
-                _atomic_write_session(self.session_path, updated_cookies)
+                self.cookies = dict(updated_cookies)
+                if self.settings_path:
+                    self.dump_settings(self.settings_path)
+                elif self.session_path:
+                    _atomic_write_session(self.session_path, self.cookies)
 
         self.http = HttpClient(
-            cookies, self.signer, proxy=proxy, ua=ua, on_cookie_change=on_change
+            self.cookies,
+            self.signer,
+            proxy=self.proxy,
+            ua=self.ua,
+            on_cookie_change=on_change,
+            device=self.device,
+            delay_range=self.delay_range,
+            on_refresh=self._warmup,
         )
-        # Bind defaults so HttpClient can attach device_id+verifyFp+odinId per call
         self._bind_request_defaults()
 
-        # Warmup: hit /foryou to mint a fresh msToken (signed API rejects stale tokens)
         if warmup:
             self._warmup()
 
@@ -123,34 +164,130 @@ class Client(
         def wrapped(path: str, **kwargs):
             kwargs.setdefault("device_id", self.device_id)
             kwargs.setdefault("verify_fp", self.verify_fp)
+            if self.odin_id:
+                kwargs.setdefault("odin_id", self.odin_id)
             return orig(path, **kwargs)
 
         self.http.request = wrapped  # type: ignore[method-assign]
+
+    def set_proxy(self, proxy: str | None) -> None:
+        """Set or clear HTTP(S) proxy for subsequent requests."""
+        self.proxy = proxy
+        self.http.set_proxy(proxy)
+
+    def set_device(self, device: DeviceProfile) -> None:
+        """Switch per-client device fingerprint (UA, OS, platform, screen)."""
+        self.device = device.model_copy()
+        self.ua = self.device.ua
+        self.http.device = self.device
+        self.http.ua = self.ua
+        self.signer.ua = self.ua
+
+    def set_locale(
+        self,
+        language: str,
+        *,
+        region: str | None = None,
+        tz_name: str | None = None,
+    ) -> None:
+        """Update language, region, and timezone on this client instance."""
+        self.device.app_language = language
+        self.device.browser_language = language
+        self.device.webcast_language = language
+        if region is not None:
+            self.device.region = region
+            self.device.priority_region = region
+        if tz_name is not None:
+            self.device.tz_name = tz_name
+
+    @classmethod
+    def from_cdp(
+        cls,
+        cdp_url: str = "http://127.0.0.1:9222",
+        *,
+        save_settings: str | Path | None = None,
+        proxy: str | None = None,
+        delay_range: tuple[float, float] | None = None,
+        node_path: str = "node",
+        require_sessionid: bool = True,
+        warmup: bool = False,
+    ) -> Client:
+        """Harvest cookies + matching UA from a running Brave/Chrome CDP session.
+
+        Optionally persists the harvested session to `save_settings` (settings.json)
+        so future runs can use `Client.from_settings(...)` with no browser running.
+        """
+        settings = harvest_cdp_settings(cdp_url, require_sessionid=require_sessionid)
+        settings_path = Path(save_settings) if save_settings else None
+        if settings_path:
+            settings.dump(settings_path)
+        return cls(
+            settings=settings,
+            proxy=proxy,
+            delay_range=delay_range,
+            node_path=node_path,
+            settings_path=settings_path,
+            warmup=warmup,
+        )
+
+    @classmethod
+    def from_settings(
+        cls,
+        path: str | Path,
+        *,
+        proxy: str | None = None,
+        delay_range: tuple[float, float] | None = None,
+        node_path: str = "node",
+        persist: bool = True,
+        warmup: bool = True,
+    ) -> Client:
+        """Load a full instagrapi-style settings.json (or Cookie-Editor session.json)."""
+        p = Path(path)
+        settings = ClientSettings.load(p)
+        return cls(
+            settings=settings,
+            proxy=proxy,
+            delay_range=delay_range,
+            node_path=node_path,
+            settings_path=p if persist else None,
+            warmup=warmup,
+        )
 
     @classmethod
     def from_session(
         cls,
         path: str | Path,
         *,
-        device_id: Optional[str] = None,
-        verify_fp: Optional[str] = None,
-        proxy: Optional[str] = None,
+        device: DeviceProfile | None = None,
+        device_id: str | None = None,
+        verify_fp: str | None = None,
+        odin_id: str | None = None,
+        proxy: str | None = None,
+        delay_range: tuple[float, float] | None = None,
         node_path: str = "node",
         persist: bool = True,
-        ua: str = config.UA,
+        ua: str | None = None,
         warmup: bool = True,
-    ) -> "Client":
-        """Load session from JSON file. If `persist=True` (default), msToken updates
-        are written back atomically so subsequent runs use the latest token."""
-        cookies = load_session(path)
+    ) -> Client:
+        """Load session from Cookie-Editor JSON or settings.json."""
+        p = Path(path)
+        settings = ClientSettings.load(p)
+        raw = json.loads(p.read_text())
+        is_settings_file = isinstance(raw, dict) and (
+            "device" in raw or "device_id" in raw or "version" in raw
+        )
         return cls(
-            cookies,
+            settings=settings,
+            device=device,
             device_id=device_id,
             verify_fp=verify_fp,
+            odin_id=odin_id,
             proxy=proxy,
-            node_path=node_path,
-            session_path=Path(path) if persist else None,
+            delay_range=delay_range,
             ua=ua,
+            node_path=node_path,
+            settings_path=p if (persist and is_settings_file) else None,
+            session_path=p if (persist and not is_settings_file) else None,
             warmup=warmup,
         )
 
@@ -158,7 +295,7 @@ class Client(
         self.http.close()
         self.signer.close()
 
-    def __enter__(self) -> "Client":
+    def __enter__(self) -> Client:
         return self
 
     def __exit__(self, *exc) -> None:
