@@ -3,6 +3,8 @@
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue?logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](#license)
 [![Lint: Ruff](https://img.shields.io/badge/lint-ruff-261230?logo=ruff&logoColor=white)](https://github.com/astral-sh/ruff)
+[![Visitors](https://raw.githubusercontent.com/Oyetomi/tiktok-web-api/stats/visitors.svg)](https://github.com/Oyetomi/tiktok-web-api/tree/stats)
+[![Downloads](https://raw.githubusercontent.com/Oyetomi/tiktok-web-api/stats/downloads.svg)](https://github.com/Oyetomi/tiktok-web-api/tree/stats)
 
 Unofficial TikTok web API client for Python, in the style of [instagrapi](https://github.com/subzeroid/instagrapi).
 
