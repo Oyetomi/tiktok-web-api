@@ -4,8 +4,8 @@ from __future__ import annotations
 from typing import Any
 
 from .. import exceptions
-from ..extractors import extract_playlists, extract_user, extract_videos
-from ..types import Playlist, User, Video
+from ..extractors import extract_collections, extract_playlists, extract_user, extract_videos
+from ..types import Collection, Playlist, User, Video
 from . import RequestSpec
 
 
@@ -212,6 +212,57 @@ def parse_user_playlists_page(data: dict[str, Any]) -> tuple[list[Playlist], int
         extract_playlists(data),
         int(data.get("cursor") or 0),
         bool(data.get("hasMore", False)),
+    )
+
+
+def build_blocked_users(*, count: int = 20, offset: int = 0) -> RequestSpec:
+    return RequestSpec(
+        path="/api/block/user_list/", params={"offset": offset, "count": count}, from_page="fyp"
+    )
+
+
+def parse_blocked_users_page(data: dict[str, Any]) -> tuple[list[User], int, bool]:
+    users = [extract_user(u) for u in data.get("userList") or [] if isinstance(u, dict)]
+    return users, int(data.get("offset") or 0), bool(data.get("hasMore"))
+
+
+def build_follow_requests(user_id: str, *, count: int = 20, max_time: int = 0) -> RequestSpec:
+    return RequestSpec(
+        path="/api/user/following/request/list/",
+        params={"user_id": user_id, "count": count, "max_time": max_time},
+        from_page="fyp",
+    )
+
+
+def parse_follow_requests_page(data: dict[str, Any]) -> tuple[list[User], int, bool]:
+    users = [extract_user(u) for u in data.get("request_users") or [] if isinstance(u, dict)]
+    return users, int(data.get("min_time") or 0), bool(data.get("has_more"))
+
+
+def build_user_collections(
+    sec_uid: str, *, count: int = 30, cursor: int = 0, public_only: bool = True
+) -> RequestSpec:
+    return RequestSpec(
+        path="/api/user/collection_list/",
+        params={
+            "secUid": sec_uid,
+            "count": count,
+            "cursor": cursor,
+            "publicOnly": "true" if public_only else "false",
+        },
+        from_page="user",
+    )
+
+
+def parse_user_collections_page(data: dict[str, Any]) -> tuple[list[Collection], int, bool]:
+    return extract_collections(data), int(data.get("cursor") or 0), bool(data.get("hasMore"))
+
+
+def build_collection_videos(collection_id: str, *, count: int = 30, cursor: int = 0) -> RequestSpec:
+    return RequestSpec(
+        path="/api/collection/item_list/",
+        params={"collectionId": collection_id, "count": count, "cursor": cursor, "sourceType": 113},
+        from_page="collection",
     )
 
 

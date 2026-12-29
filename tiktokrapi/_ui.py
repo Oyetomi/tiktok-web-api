@@ -297,6 +297,18 @@ class UI:
         for key, value in items:
             print(f"{self.dim(key)}{' ' * (pad - len(key))}{value}")
 
+    def bars(self, title: str, items: list[tuple[str, float | None, str]]) -> None:
+        """A bar per `(label, size, value)` line, scaled to the largest. A size of None is unknown."""
+        print(self.bold(title))
+        names = max(cell_width(label) for label, _, _ in items)
+        values = max(cell_width(value) for _, _, value in items)
+        top = max((size or 0 for _, size, _ in items), default=0) or 1
+        room = max(8, min(36, self.width - names - values - 2 * GUTTER))
+        for label, size, value in items:
+            bar = "█" * max(1, round((size or 0) / top * room)) if size else ""
+            lead = f"{label}{' ' * (names - cell_width(label) + GUTTER)}{' ' * (values - cell_width(value))}"
+            print(f"{lead}{self.dim(value) if size is None else value}  {self.accent(bar) if bar else ''}".rstrip())
+
     @staticmethod
     def table_indent(rows: int) -> int:
         return len(str(rows)) + GUTTER

@@ -199,6 +199,60 @@ class Playlist(_Base):
     creator: User | None = None
 
 
+class Collection(_Base):
+    """A folder of saved videos (`/api/user/collection_list/`)."""
+
+    id: CoercedStr = Field("", alias="collectionId")
+    name: CoercedStr = ""
+    cover: OptStr = None
+    video_count: CoercedInt = Field(0, alias="total")
+    is_public: CoercedBool = False
+
+
+class AnalyticsPoint(_Base):
+    """One day (or hour) of a figure. `value` is None while TikTok is still counting it."""
+
+    time: datetime
+    value: int | float | None = None
+
+
+class AnalyticsSeries(_Base):
+    """A figure over time, oldest first. `total` is None where adding up days would mislead."""
+
+    points: list[AnalyticsPoint] = Field(default_factory=list)
+    total: int | float | None = None
+
+
+class AnalyticsShare(_Base):
+    """One slice of a breakdown. `share` runs from 0 to 1."""
+
+    name: CoercedStr = ""
+    share: float = 0.0
+
+
+class AccountAnalytics(_Base):
+    """Your account's figures for a period. `unavailable` says why a figure is missing.
+
+    `reached_viewers` counts each viewer once per day; `follower_history` is the follower count
+    at the end of each day.
+    """
+
+    days: int = 7
+    followers: OptInt = None
+    views: AnalyticsSeries = Field(default_factory=AnalyticsSeries)
+    profile_views: AnalyticsSeries = Field(default_factory=AnalyticsSeries)
+    likes: AnalyticsSeries = Field(default_factory=AnalyticsSeries)
+    comments: AnalyticsSeries = Field(default_factory=AnalyticsSeries)
+    shares: AnalyticsSeries = Field(default_factory=AnalyticsSeries)
+    reached_viewers: AnalyticsSeries = Field(default_factory=AnalyticsSeries)
+    follower_history: AnalyticsSeries = Field(default_factory=AnalyticsSeries)
+    traffic_sources: list[AnalyticsShare] = Field(default_factory=list)
+    follower_genders: list[AnalyticsShare] = Field(default_factory=list)
+    follower_ages: list[AnalyticsShare] = Field(default_factory=list)
+    follower_countries: list[AnalyticsShare] = Field(default_factory=list)
+    unavailable: dict[str, str] = Field(default_factory=dict)
+
+
 class SearchSuggestion(_Base):
     """Autocomplete suggestion from `/api/search/general/preview/` (`sug_list[]`)."""
 
@@ -334,3 +388,21 @@ class Page(_Base, Generic[T]):
     cursor: OptInt = 0
     has_more: CoercedBool = Field(False, alias="hasMore")
     total: OptInt = None
+
+
+class VideoAnalytics(_Base):
+    """Figures for one of your own posts. `unavailable` says why a figure is missing."""
+
+    video: Video
+    views: OptInt = None
+    total_watch_seconds: float | None = None
+    average_watch_seconds: float | None = None
+    finish_rate: float | None = None
+    new_followers: OptInt = None
+    view_history: AnalyticsSeries = Field(default_factory=AnalyticsSeries)
+    traffic_sources: list[AnalyticsShare] = Field(default_factory=list)
+    search_terms: list[AnalyticsShare] = Field(default_factory=list)
+    viewer_genders: list[AnalyticsShare] = Field(default_factory=list)
+    viewer_ages: list[AnalyticsShare] = Field(default_factory=list)
+    viewer_countries: list[AnalyticsShare] = Field(default_factory=list)
+    unavailable: dict[str, str] = Field(default_factory=dict)

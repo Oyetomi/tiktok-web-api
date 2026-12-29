@@ -34,6 +34,8 @@ from .services.async_ import AsyncServiceRegistry
 from .settings import ClientSettings, DeviceProfile
 from .signer import NodeSigner, Signer
 from .types import (
+    AccountAnalytics,
+    Collection,
     Comment,
     ExploreCategory,
     HashtagDetail,
@@ -44,6 +46,7 @@ from .types import (
     SearchSuggestion,
     User,
     Video,
+    VideoAnalytics,
 )
 from .utils import random_device_id
 from .webcast_proto import LiveEvent, WebcastFetchResult
@@ -652,6 +655,23 @@ class AsyncClient:
             return await self._call_adapter("notification_counts", source=source)
         return await self.services.users.notification_counts(source=source)
 
+    # --- Analytics --------------------------------------------------------------------------
+
+    async def account_analytics(self, *, days: int = 7) -> AccountAnalytics:
+        if self._sync_adapter is not None:
+            return await self._call_adapter("account_analytics", days=days)
+        return await self.services.analytics.account(days=days)
+
+    async def video_analytics(self, video_id_or_url: str) -> VideoAnalytics:
+        if self._sync_adapter is not None:
+            return await self._call_adapter("video_analytics", video_id_or_url)
+        return await self.services.analytics.video(video_id_or_url)
+
+    async def insights(self, requests: Iterable[dict[str, Any]], *, tz_offset: int = 0) -> dict[str, Any]:
+        if self._sync_adapter is not None:
+            return await self._call_adapter("insights", requests, tz_offset=tz_offset)
+        return await self.services.analytics.insights(requests, tz_offset=tz_offset)
+
     # --- Users ------------------------------------------------------------------------------
 
     async def user_detail(
@@ -901,6 +921,82 @@ class AsyncClient:
             )
         return self.services.users.iter_following(
             user_or_sec_uid, amount=amount, page_size=page_size, max_pages=max_pages
+        )
+
+    async def blocked_users(self, *, count: int = 20, offset: int = 0) -> tuple[list[User], int, bool]:
+        if self._sync_adapter is not None:
+            return await self._call_adapter("blocked_users", count=count, offset=offset)
+        return await self.services.users.blocked(count=count, offset=offset)
+
+    def iter_blocked_users(
+        self, *, amount: int = 0, page_size: int = 20, max_pages: int | None = None
+    ) -> AsyncIterator[User]:
+        if self._sync_adapter is not None:
+            return self._iter_adapter(
+                "iter_blocked_users", amount=amount, page_size=page_size, max_pages=max_pages
+            )
+        return self.services.users.iter_blocked(amount=amount, page_size=page_size, max_pages=max_pages)
+
+    async def follow_requests(self, *, count: int = 20, max_time: int = 0) -> tuple[list[User], int, bool]:
+        if self._sync_adapter is not None:
+            return await self._call_adapter("follow_requests", count=count, max_time=max_time)
+        return await self.services.users.follow_requests(count=count, max_time=max_time)
+
+    def iter_follow_requests(
+        self, *, amount: int = 0, page_size: int = 20, max_pages: int | None = None
+    ) -> AsyncIterator[User]:
+        if self._sync_adapter is not None:
+            return self._iter_adapter(
+                "iter_follow_requests", amount=amount, page_size=page_size, max_pages=max_pages
+            )
+        return self.services.users.iter_follow_requests(
+            amount=amount, page_size=page_size, max_pages=max_pages
+        )
+
+    async def user_collections(
+        self, sec_uid: str | None = None, *, count: int = 30, cursor: int = 0
+    ) -> tuple[list[Collection], int, bool]:
+        if self._sync_adapter is not None:
+            return await self._call_adapter("user_collections", sec_uid, count=count, cursor=cursor)
+        return await self.services.users.collections(sec_uid, count=count, cursor=cursor)
+
+    def iter_user_collections(
+        self,
+        sec_uid: str | None = None,
+        *,
+        amount: int = 0,
+        page_size: int = 30,
+        max_pages: int | None = None,
+    ) -> AsyncIterator[Collection]:
+        if self._sync_adapter is not None:
+            return self._iter_adapter(
+                "iter_user_collections", sec_uid, amount=amount, page_size=page_size, max_pages=max_pages
+            )
+        return self.services.users.iter_collections(
+            sec_uid, amount=amount, page_size=page_size, max_pages=max_pages
+        )
+
+    async def collection_videos(
+        self, collection_id: str, *, count: int = 30, cursor: int = 0
+    ) -> tuple[list[Video], int, bool]:
+        if self._sync_adapter is not None:
+            return await self._call_adapter("collection_videos", collection_id, count=count, cursor=cursor)
+        return await self.services.users.collection_videos(collection_id, count=count, cursor=cursor)
+
+    def iter_collection_videos(
+        self,
+        collection_id: str,
+        *,
+        amount: int = 0,
+        page_size: int = 30,
+        max_pages: int | None = None,
+    ) -> AsyncIterator[Video]:
+        if self._sync_adapter is not None:
+            return self._iter_adapter(
+                "iter_collection_videos", collection_id, amount=amount, page_size=page_size, max_pages=max_pages
+            )
+        return self.services.users.iter_collection_videos(
+            collection_id, amount=amount, page_size=page_size, max_pages=max_pages
         )
 
     async def user_playlists(

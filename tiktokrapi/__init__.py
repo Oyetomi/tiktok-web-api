@@ -30,6 +30,7 @@ from .im_proto import (
     SendMessageResult,
 )
 from .live import AsyncLiveListener, LiveListener
+from .mixins.analytics import AnalyticsMixin
 from .mixins.auth import AuthMixin
 from .mixins.comment import CommentMixin
 from .mixins.direct import DirectMixin
@@ -57,7 +58,12 @@ from .services import AsyncServiceRegistry, ServiceRegistry
 from .settings import ClientSettings, DeviceProfile
 from .signer import HttpSigner, NodeSigner, PythonSigner, Signer
 from .types import (
+    AccountAnalytics,
     ActionResult,
+    AnalyticsPoint,
+    AnalyticsSeries,
+    AnalyticsShare,
+    Collection,
     ExploreCategory,
     HashtagDetail,
     LiveGift,
@@ -65,6 +71,7 @@ from .types import (
     Page,
     Playlist,
     SearchSuggestion,
+    VideoAnalytics,
 )
 from .utils import random_device_id
 from .webcast_proto import (
@@ -91,13 +98,18 @@ from .webcast_proto import (
 __version__ = "0.1.0"
 
 __all__ = [
+    "AccountAnalytics",
     "ActionResult",
+    "AnalyticsPoint",
+    "AnalyticsSeries",
+    "AnalyticsShare",
     "AsyncClient",
     "AsyncLiveListener",
     "AsyncHttpClient",
     "AsyncServiceRegistry",
     "Client",
     "ClientSettings",
+    "Collection",
     "ConversationCoreInfo",
     "ConversationInfo",
     "ConversationListPage",
@@ -138,6 +150,7 @@ __all__ = [
     "SignerProtocol",
     "TTLCache",
     "TicketGuard",
+    "VideoAnalytics",
     "WebcastChatEvent",
     "WebcastCommonData",
     "WebcastControlEvent",
@@ -191,6 +204,7 @@ class Client(
     MusicMixin,
     LiveMixin,
     UploadMixin,
+    AnalyticsMixin,
 ):
     """TikTok web client (instagrapi-style).
 

@@ -1,5 +1,6 @@
 """Composable, dependency-injected sync and async domain services."""
 from .async_ import (
+    AsyncAnalyticsService,
     AsyncCommentService,
     AsyncDirectService,
     AsyncFeedService,
@@ -12,6 +13,7 @@ from .async_ import (
     AsyncUserService,
 )
 from .sync import (
+    AnalyticsService,
     CommentService,
     DirectService,
     FeedService,
@@ -25,6 +27,8 @@ from .sync import (
 )
 
 __all__ = [
+    "AnalyticsService",
+    "AsyncAnalyticsService",
     "AsyncCommentService",
     "AsyncDirectService",
     "AsyncFeedService",

@@ -8,7 +8,7 @@ from ..cache import TTLCache
 from ..endpoints import users as ep_users
 from ..pagination import paginate, paginate_dual_cursor
 from ..services._common import id_key
-from ..types import Playlist, User, Video
+from ..types import Collection, Playlist, User, Video
 from ._base import _ClientMixinBase
 
 
@@ -260,6 +260,69 @@ class UserMixin(_ClientMixinBase):
             amount=amount,
             max_pages=max_pages,
             key=id_key,
+        )
+
+    def blocked_users(self, *, count: int = 20, offset: int = 0) -> tuple[list[User], int, bool]:
+        """List the accounts you have blocked."""
+        return self._services().users.blocked(count=count, offset=offset)
+
+    def iter_blocked_users(
+        self, *, amount: int = 0, page_size: int = 20, max_pages: int | None = None
+    ) -> Iterator[User]:
+        """Auto-paginating iterator over the accounts you have blocked."""
+        return self._services().users.iter_blocked(
+            amount=amount, page_size=page_size, max_pages=max_pages
+        )
+
+    def follow_requests(self, *, count: int = 20, max_time: int = 0) -> tuple[list[User], int, bool]:
+        """List people waiting for you to accept their follow (private accounts)."""
+        return self._services().users.follow_requests(count=count, max_time=max_time)
+
+    def iter_follow_requests(
+        self, *, amount: int = 0, page_size: int = 20, max_pages: int | None = None
+    ) -> Iterator[User]:
+        """Auto-paginating iterator over pending follow requests."""
+        return self._services().users.iter_follow_requests(
+            amount=amount, page_size=page_size, max_pages=max_pages
+        )
+
+    def user_collections(
+        self, sec_uid: str | None = None, *, count: int = 30, cursor: int = 0
+    ) -> tuple[list[Collection], int, bool]:
+        """List collections of saved videos: your own (private ones included) when `sec_uid` is
+        omitted, or the public ones of another `sec_uid` or `@username`."""
+        return self._services().users.collections(sec_uid, count=count, cursor=cursor)
+
+    def iter_user_collections(
+        self,
+        sec_uid: str | None = None,
+        *,
+        amount: int = 0,
+        page_size: int = 30,
+        max_pages: int | None = None,
+    ) -> Iterator[Collection]:
+        """Auto-paginating iterator over collections of saved videos."""
+        return self._services().users.iter_collections(
+            sec_uid, amount=amount, page_size=page_size, max_pages=max_pages
+        )
+
+    def collection_videos(
+        self, collection_id: str, *, count: int = 30, cursor: int = 0
+    ) -> tuple[list[Video], int, bool]:
+        """List the videos in a collection."""
+        return self._services().users.collection_videos(collection_id, count=count, cursor=cursor)
+
+    def iter_collection_videos(
+        self,
+        collection_id: str,
+        *,
+        amount: int = 0,
+        page_size: int = 30,
+        max_pages: int | None = None,
+    ) -> Iterator[Video]:
+        """Auto-paginating iterator over the videos in a collection."""
+        return self._services().users.iter_collection_videos(
+            collection_id, amount=amount, page_size=page_size, max_pages=max_pages
         )
 
     def user_playlists(

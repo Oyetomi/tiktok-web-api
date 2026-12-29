@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from .types import (
+    Collection,
     Comment,
     ExploreCategory,
     Hashtag,
@@ -274,6 +275,14 @@ def extract_playlist(data: dict[str, Any]) -> Playlist:
 def extract_playlists(data: dict[str, Any]) -> list[Playlist]:
     raw_list = data.get("playList") or data.get("mixList") or []
     return [extract_playlist(p) for p in raw_list if isinstance(p, dict)]
+
+
+def extract_collections(data: dict[str, Any]) -> list[Collection]:
+    return [
+        Collection.model_validate({**c, "cover": _first_url(c.get("cover")), "is_public": c.get("status") == 3})
+        for c in data.get("collectionList") or []
+        if isinstance(c, dict)
+    ]
 
 
 def extract_search_suggestions(data: dict[str, Any]) -> list[SearchSuggestion]:

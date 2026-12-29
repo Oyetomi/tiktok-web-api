@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from ..async_http import AsyncHttpClient
 from ..settings import DeviceProfile
+from .analytics import AsyncAnalyticsService
 from .comments import AsyncCommentService
 from .direct import AsyncDirectService
 from .feeds import AsyncFeedService
@@ -17,6 +18,7 @@ from .search import AsyncSearchService
 from .users import AsyncUserService
 
 __all__ = [
+    "AsyncAnalyticsService",
     "AsyncCommentService",
     "AsyncDirectService",
     "AsyncFeedService",
@@ -43,6 +45,7 @@ class AsyncServiceRegistry:
     music: AsyncMusicService
     direct: AsyncDirectService
     live: AsyncLiveService
+    analytics: AsyncAnalyticsService
 
     @classmethod
     def from_http(
@@ -89,4 +92,5 @@ class AsyncServiceRegistry:
             music=music,
             direct=direct,
             live=live,
+            analytics=AsyncAnalyticsService(http, resolve_video_id=feeds.resolve_video_id),
         )

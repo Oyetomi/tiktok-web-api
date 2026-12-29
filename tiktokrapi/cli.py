@@ -43,7 +43,18 @@ from .im_proto import ConversationInfo, DirectMessage, IMResponse
 from .mixins.feed import parse_webvtt_transcript
 from .settings import ClientSettings
 from .signer import Signer
-from .types import Comment, ExploreCategory, LiveRoom, Playlist, User, Video
+from .types import (
+    AccountAnalytics,
+    AnalyticsPoint,
+    AnalyticsShare,
+    Comment,
+    ExploreCategory,
+    LiveRoom,
+    Playlist,
+    User,
+    Video,
+    VideoAnalytics,
+)
 
 DEFAULT_SETTINGS = "settings.json"
 DEFAULT_QR_FILE = "tiktok_login_qr.png"
@@ -92,6 +103,10 @@ COMMANDS: dict[str, list[tuple[str, str, str]]] = {
         ("me", "", "Show your profile"),
         ("inbox", "", "Read recent direct messages"),
         ("notifications", "", "Show recent likes, comments, and new followers"),
+        ("analytics", "[link]", "Show how your account or one of your posts is doing"),
+        ("collections", "[target]", "List your collections, a @user's, or the videos in one"),
+        ("follow-requests", "", "List people waiting for you to accept their follow"),
+        ("blocked", "", "List accounts you have blocked"),
         ("doctor", "", "Check Python, signer health, and session file"),
     ],
 }
@@ -1036,6 +1051,182 @@ def cmd_following_feed(args: argparse.Namespace, ui: UI) -> None:
                  empty="No videos returned from the Following feed.")
 
 
+def show_users_or_empty(ui: UI, title: str, users: list[User], *, noun: str, empty: str) -> None:
+    if users:
+        show_users(ui, title, plural(len(users), noun), users)
+    else:
+        ui.heading(title)
+        ui.empty(empty)
+
+
+MISSING_FIGURES = {
+    "not_ready": "not ready yet",
+    "not_enough_followers": "needs more followers",
+    "not_enough_data": "not enough data yet",
+}
+
+
+def _by_period(points: list[AnalyticsPoint], days: int) -> list[tuple[str, float | None, str]]:
+    """Group daily points so that every period fits on one screen: days, weeks, or months."""
+    size = {7: 1, 28: 7, 60: 10}.get(days, 0)
+    groups: dict[Any, list[AnalyticsPoint]] = {}
+    for i, p in enumerate(points):
+        groups.setdefault(i // size if size else (p.time.year, p.time.month), []).append(p)
+    items: list[tuple[str, float | None, str]] = []
+    for group in groups.values():
+        first, last = group[0].time, group[-1].time
+        label = f"{first:%b %Y}" if not size else f"{first.day} {first:%b}"
+        if size > 1:
+            label += f" – {last.day} {last:%b}"
+        known = [p.value for p in group if p.value is not None]
+        items.append((label, sum(known), short(int(sum(known)))) if known else (label, None, "not ready yet"))
+    return items
+
+
+def _percent(share: float) -> str:
+    if share < 0.01:
+        return "<1%"
+    return ">99%" if 0.995 <= share < 1 else f"{share:.0%}"
+
+
+def _show_shares(ui: UI, sections: list[tuple[str, str, list[AnalyticsShare]]], missing: dict[str, str]) -> None:
+    absent = []
+    for title, field, shares in sections:
+        shown = sorted((s for s in shares if s.share > 0), key=lambda s: -s.share)[:8]
+        if shown:
+            print()
+            ui.bars(title, [(clean(s.name), s.share, _percent(s.share)) for s in shown])
+        else:
+            reason = MISSING_FIGURES.get(missing.get(field, "not_enough_data"), "not available")
+            absent.append((title, ui.dim(reason)))
+    if absent:
+        print()
+        ui.fields(absent)
+
+
+def show_account_analytics(ui: UI, a: AccountAnalytics) -> None:
+    ui.heading("Your analytics", f"last {a.days} days")
+    ui.stats([
+        (int(a.views.total or 0), "views"),
+        (int(a.profile_views.total or 0), "profile views"),
+        (int(a.likes.total or 0), "likes"),
+        (int(a.comments.total or 0), "comments"),
+        (int(a.shares.total or 0), "shares"),
+        (a.followers, "followers now"),
+    ])
+    if a.views.points:
+        print()
+        ui.bars("Views", _by_period(a.views.points, a.days))
+    _show_shares(ui, [
+        ("Where views come from", "traffic_sources", a.traffic_sources),
+        ("Follower gender", "follower_genders", a.follower_genders),
+        ("Follower age", "follower_ages", a.follower_ages),
+        ("Follower country", "follower_countries", a.follower_countries),
+    ], a.unavailable)
+
+
+def show_video_analytics(ui: UI, a: VideoAnalytics) -> None:
+    v = a.video
+    ui.heading(truncate(_caption(v) or "Untitled post", ui.reading_width - 20), date(v.create_time))
+    stats: list[tuple[int | None, str]] = [(a.views, "views")]
+    if v.stats:
+        stats += [(v.stats.digg_count, "likes"), (v.stats.comment_count, "comments"), (v.stats.share_count, "shares")]
+    ui.stats([*stats, (a.new_followers, "new followers")])
+    watch = [
+        ("Average watch time", None if a.average_watch_seconds is None else f"{a.average_watch_seconds:.1f}s"),
+        ("Total watch time", None if a.total_watch_seconds is None else duration(round(a.total_watch_seconds)) or "0:00"),
+        ("Watched to the end", None if a.finish_rate is None else f"{a.finish_rate:.0%}"),
+    ]
+    print()
+    ui.fields([(label, value or ui.dim("not available")) for label, value in watch])
+    _show_shares(ui, [
+        ("Where views come from", "traffic_sources", a.traffic_sources),
+        ("Search terms", "search_terms", a.search_terms),
+        ("Viewer gender", "viewer_genders", a.viewer_genders),
+        ("Viewer age", "viewer_ages", a.viewer_ages),
+        ("Viewer country", "viewer_countries", a.viewer_countries),
+    ], a.unavailable)
+
+
+def cmd_analytics(args: argparse.Namespace, ui: UI) -> None:
+    with ui.status("Loading analytics…"), _open_client(args) as cl:
+        if not cl.http.is_logged_in:
+            raise exceptions.AuthError("Not logged in")
+        if args.target:
+            try:
+                post = cl.video_analytics(args.target)
+            except exceptions.NotFound as exc:
+                raise CLIError("TikTok has no analytics for that post.",
+                               "You can only see analytics for posts on your own account.") from exc
+        else:
+            account = cl.account_analytics(days=args.days)
+    if args.target:
+        if args.as_json:
+            _json({**post.model_dump(mode="json"), "video": _video_json(post.video)})
+        else:
+            show_video_analytics(ui, post)
+    elif args.as_json:
+        _json(account.model_dump(mode="json"))
+    else:
+        show_account_analytics(ui, account)
+
+
+def cmd_collections(args: argparse.Namespace, ui: UI) -> None:
+    target = (args.target or "").strip()
+    if target.isdigit():
+        with ui.status("Loading the collection…") as status, _open_client(args) as cl:
+            videos = _collect(cl.iter_collection_videos(target, amount=args.count), args.count, status, "videos")
+        if args.as_json:
+            _json([_video_json(v) for v in videos])
+            return
+        _list_videos(ui, f"Collection {target}", plural(len(videos), "video"), videos,
+                     empty="No videos found in this collection.")
+        return
+    handle = target.lstrip("@")
+    with ui.status("Loading collections…") as status, _open_client(args) as cl:
+        if not handle and not cl.http.is_logged_in:
+            raise exceptions.AuthError("Not logged in")
+        found = _collect(cl.iter_user_collections(handle or None, amount=args.count), args.count, status, "collections")
+    if args.as_json:
+        _json([c.model_dump(mode="json") for c in found])
+        return
+    title = f"Collections · @{handle}" if handle else "Your collections"
+    if not found:
+        ui.heading(title)
+        ui.empty("No public collections." if handle else "No collections yet.")
+        return
+    ui.table(title, plural(len(found), "collection"), [("Videos", 1)], [
+        Row(
+            title=clean(c.name) or f"Collection {c.id}",
+            cells=[short(c.video_count)],
+            below=ui.dots(ui.dim(f"id {c.id}"), "" if c.is_public else ui.dim("private")),
+        )
+        for c in found
+    ])
+
+
+def cmd_blocked(args: argparse.Namespace, ui: UI) -> None:
+    with ui.status("Loading blocked accounts…") as status, _open_client(args) as cl:
+        if not cl.http.is_logged_in:
+            raise exceptions.AuthError("Not logged in")
+        users = _collect(cl.iter_blocked_users(amount=args.count), args.count, status, "accounts")
+    if args.as_json:
+        _json([_user_json(u) for u in users])
+        return
+    show_users_or_empty(ui, "Blocked accounts", users, noun="account", empty="You haven't blocked anyone.")
+
+
+def cmd_follow_requests(args: argparse.Namespace, ui: UI) -> None:
+    with ui.status("Loading follow requests…") as status, _open_client(args) as cl:
+        if not cl.http.is_logged_in:
+            raise exceptions.AuthError("Not logged in")
+        users = _collect(cl.iter_follow_requests(amount=args.count), args.count, status, "requests")
+    if args.as_json:
+        _json([_user_json(u) for u in users])
+        return
+    show_users_or_empty(ui, "Follow requests", users, noun="request", empty="No one is waiting for your approval.")
+
+
 # TikTok reports about 150 overlapping groups; these are the ones with a clear meaning.
 NOTICE_GROUPS = {3: "Likes", 2: "Comments", 7: "New followers", 6: "Mentions", 1: "From TikTok"}
 NOTICE_LABELS = {"digg": "Like", "comment": "Comment", "follow": "New follower", "at": "Mention"}
@@ -1600,6 +1791,21 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p = command("saved", cmd_saved, json_out=True)
     p.add_argument("--count", type=int, metavar="n", default=20, help="how many saved videos to load")
+
+    p = command("analytics", cmd_analytics, json_out=True)
+    p.add_argument("target", metavar="link", nargs="?", default=None,
+                   help="one of your posts (leave out for your whole account)")
+    p.add_argument("--days", type=int, choices=(7, 28, 60, 365), default=7,
+                   help="period for the whole account (default: 7)")
+
+    p = command("collections", cmd_collections, json_out=True)
+    p.add_argument("target", nargs="?", default=None,
+                   help="@username, or a collection ID to list its videos (leave out for your own)")
+    p.add_argument("--count", type=int, metavar="n", default=20, help="how many items to load (default: 20)")
+
+    for name, fn in (("follow-requests", cmd_follow_requests), ("blocked", cmd_blocked)):
+        p = command(name, fn, json_out=True)
+        p.add_argument("--count", type=int, metavar="n", default=20, help="how many accounts to load (default: 20)")
 
     p = command("following-feed", cmd_following_feed, json_out=True)
     p.add_argument("--count", type=int, metavar="n", default=12, help="how many videos to load")

@@ -29,9 +29,10 @@ Web API automation is fragile: TikTok can change endpoints, signatures, and rate
 * Subtitles and plain-text transcripts
 * Disk-streamed video upload with auto hashtag/mention extraction, visibility, scheduling, and comment/duet/stitch controls
 * Likes, follows, favorites, comments, and direct messages
+* TikTok Studio analytics for your account and posts, plus your collections, follow requests, and blocked accounts
 * Per-client proxy, locale, device profiles (Mac, Windows, Linux, Android, iOS), and request pacing
 * Proxy pools, 429/5xx/network retries, centralized `handle_exception` recovery, pluggable session storage, `RateLimiterPlugin`, `DebugRecorderPlugin`, and `HttpSigner`
-* Composable `client.services` (`users`, `feeds`, `comments`, `interact`, `search`, `hashtags`, `music`, `direct`, `live`) backed by shared Sans-I/O `endpoints/`
+* Composable `client.services` (`users`, `feeds`, `comments`, `interact`, `search`, `hashtags`, `music`, `direct`, `live`, `analytics`) backed by shared Sans-I/O `endpoints/`
 * Native `AsyncClient` powered directly by `curl_cffi.requests.AsyncSession`
 * Automatic `msToken` rotation, with one refresh and retry when a request is rejected
 * A full `tiktokrapi` command-line tool (browse, save/batch download, actions, upload, DM, and `doctor`)
@@ -309,6 +310,22 @@ cl.upload(
 
 To schedule a post, set `schedule_time` to a delay in seconds, from 900 (15 minutes) to 864000 (10 days). Scheduled posts cannot be private. Captions are limited to 2,200 characters. To describe hashtags and mentions yourself, pass `text_extra` instead of `auto_tags`.
 
+### See how your posts are doing (*login*)
+
+```python
+stats = cl.account_analytics(days=28)      # 7, 28, 60, or 365
+print(stats.followers, stats.views.total)
+for day in stats.views.points:             # oldest first, ending yesterday (UTC)
+    print(day.time.date(), day.value)      # None while TikTok is still counting
+
+post = cl.video_analytics("<link to your post>")
+print(post.average_watch_seconds, post.finish_rate)
+for source in post.traffic_sources:
+    print(f"{source.name}: {source.share:.0%}")
+```
+
+TikTok leaves out some figures, for example follower ages on small accounts. Those come back empty, and `unavailable` says why, such as `{"follower_ages": "not_ready"}`. Analytics only work for your own posts; anyone else's raise `NotFound`.
+
 ### Read and send direct messages (*login*)
 
 ```python
@@ -364,6 +381,9 @@ tiktokrapi login                            # choose how to log in (qr, password
 tiktokrapi me                               # your profile
 tiktokrapi inbox                            # recent direct messages
 tiktokrapi notifications                    # likes, comments, and new followers (--counts for unread totals)
+tiktokrapi analytics --days 28              # views, followers, and audience (or pass a link to one of your posts)
+tiktokrapi collections                      # your collections (or @user, or a collection ID for its videos)
+tiktokrapi follow-requests                  # people waiting for your approval (also: blocked)
 tiktokrapi doctor --online                  # check Python, signer health, and session validity
 ```
 
@@ -411,6 +431,8 @@ Unless noted, list methods return `(items, next_cursor, has_more)`. Pass `next_c
 | `is_session_valid()` | Whether TikTok still accepts the session |
 | `notifications()` | Raw recent likes, comments, and new followers; reading them clears their unread counts |
 | `notification_counts()` | Raw unread counts per group; does not mark anything as read |
+| `follow_requests()` / `iter_follow_requests()` | People waiting for you to accept their follow, on a private account; page with `max_time` |
+| `blocked_users()` / `iter_blocked_users()` | Accounts you have blocked; page with `offset` |
 | `dump_settings(path)` / `load_settings(path)` | Save or load the full client state |
 | `get_settings()` / `set_settings(settings)` | The same, as a dictionary |
 | `dump_session(path)` / `load_session(path)` | Save or load cookies only |
@@ -435,12 +457,25 @@ Methods that take `sec_uid` also accept `@username`, except for `user_detail()`,
 | `user_upvotes(user_id_or_username)` | Reposted videos from a second endpoint, which `user_reposts()` falls back to |
 | `user_liked(sec_uid)` / `iter_user_liked(sec_uid)` | Liked videos, if public or your own |
 | `user_saved()` / `iter_user_saved()` | Your saved videos (*login*) |
+| `user_collections()` / `iter_user_collections()` | Your collections, private ones included (*login*); pass a `sec_uid` for someone's public ones |
+| `collection_videos(collection_id)` / `iter_collection_videos(collection_id)` | Videos in a collection |
 | `user_playlists_typed(sec_uid)` / `iter_user_playlists(sec_uid)` | Playlists as `Playlist` models |
 | `user_playlists(sec_uid)` | Raw playlist data |
 | `playlist_videos(playlist_id)` / `iter_playlist_videos(playlist_id)` | Videos in a playlist |
 | `user_stories(user_id_or_username)` | Raw active stories |
 | `user_followers(sec_uid)` / `user_following(sec_uid)` | Returns `(users, min_cursor, max_cursor, has_more)` |
 | `iter_user_followers(sec_uid)` / `iter_user_following(sec_uid)` | The same accounts, one at a time |
+
+</details>
+
+<details>
+<summary><b>Analytics</b> (<i>login</i>)</summary>
+
+| Method | Description |
+|---|---|
+| `account_analytics(days=7)` | Views, profile views, likes, comments, shares, followers, and audience as `AccountAnalytics` |
+| `video_analytics(id_or_url)` | Views, watch time, finish rate, traffic sources, and audience for your own post as `VideoAnalytics` |
+| `insights(requests)` | Raw answer for any TikTok Studio figures you name |
 
 </details>
 
@@ -761,15 +796,18 @@ Last checked against TikTok on **2026-12-29**.
 | Area | Verified live |
 |---|---|
 | Session | `login_qr`, `is_session_valid`, settings save and load, `account_info`, `account_settings`, `notifications`, `notification_counts` |
-| Users & Playlists | `user_detail` (including HTML hydration fallback), `me`, `user_posts` (including `/api/creator/item_list/` fallback), `user_reposts` (including `/tiktok/v1/upvote/item/list` fallback), `user_upvotes`, `video_reposters`, `user_liked`, `user_saved`, `user_playlists`, `user_playlists_typed`, `playlist_videos`, `user_followers`, `user_following`, `user_stories` |
+| Users & Playlists | `user_detail` (including HTML hydration fallback), `me`, `user_posts` (including `/api/creator/item_list/` fallback), `user_reposts` (including `/tiktok/v1/upvote/item/list` fallback), `user_upvotes`, `video_reposters`, `user_liked`, `user_saved`, `user_playlists`, `user_playlists_typed`, `playlist_videos`, `user_collections`, `collection_videos`, `user_followers`, `user_following`, `user_stories` |
 | Videos & Feeds | `fyp`, `preload`, `following_feed`, `related`, `explore_categories`, `explore`, `video_info` (including HTML hydration fallback), `video_download` (sync & async streaming), `photo_download`, `video_subtitles`, `video_transcript` |
 | Discovery & LIVE | `search`, `search_videos`, `search_users`, `search_users_typed`, `search_suggest`, `search_live`, `live_user_room`, `is_user_live`, `live_room_info`, `live_rooms_info`, `live_check_alive`, `live_gift_list`, `live_poll_messages`, `iter_live_events`, `stream_live_events` (including recovery from dropped connections and the end of a LIVE), `live_listener`, `hashtag_detail`, `hashtag_info`, `hashtag_videos`, `music_detail`, `music_videos`, `music_download` |
+| Analytics | `account_analytics`, `video_analytics` (on a photo post), `insights` |
 | Comments | `comments`, `comment_replies`, `comment`, `comment_like`, `comment_unlike`, `comment_delete` |
 | Actions | `like`, `unlike`, `follow`, `unfollow`, `favorite`, `unfavorite`, `upload`, `delete_video` |
 | Messages | `direct_inbox` (`cmd=204`), `direct_conversations` (`cmd=2006`) |
 | Client | Native `AsyncClient` (`curl_cffi.AsyncSession`) reads, iterators, and streaming download; `ServiceRegistry`/`AsyncServiceRegistry`; plugins; `FileSessionStore` |
 
 **Verified against `tiktok-48-4-2.apk` & unit-tested (not yet mutated or confirmed live on web):** `direct_send` (`cmd=100`), `direct_messages` (`cmd=301`), `direct_conversation_info` (`cmd=608`), `direct_create_conversation` (`cmd=609`), `direct_mark_read` (`cmd=604`), `direct_delete_conversation` (`cmd=603`), `direct_delete_message` (`cmd=701`), `direct_recall_message` (`cmd=702`), `direct_react` (`cmd=705`), `direct_typing` (`cmd=411`), `repost`/`unrepost`, `live_send_chat`, password login, `login_email_code`, `login_by_sessionid`, `comment_reply`, `direct_relations` (returned `status_code=4`), `visibility`, and `ProxyPool`.
+
+**Confirmed only on an account with empty lists:** `blocked_users` and `follow_requests`.
 
 ## Development
 

@@ -13,7 +13,7 @@ from ..endpoints import users as ep_users
 from ..http import HttpClient
 from ..pagination import async_paginate, async_paginate_dual_cursor, paginate, paginate_dual_cursor
 from ..settings import DeviceProfile
-from ..types import Playlist, User, Video
+from ..types import Collection, Playlist, User, Video
 from ..utils import extract_video_id
 from ._common import async_exec_spec, exec_spec, id_key, resolve_app_language, resolve_ua
 
@@ -325,6 +325,88 @@ class UserService:
                 raise exceptions.AuthError("Provide sec_uid or log in first")
         return paginate(
             lambda cur: self.saved(resolved, count=page_size, cursor=cur),
+            amount=amount,
+            max_pages=max_pages,
+            key=id_key,
+        )
+
+    def _own_id(self, field: str) -> str:
+        data = self.account_info().get("data") or {}
+        value = str(data.get(field) or "")
+        if not value:
+            raise exceptions.AuthError("Not logged in")
+        return value
+
+    def blocked(self, *, count: int = 20, offset: int = 0) -> tuple[list[User], int, bool]:
+        data = exec_spec(self.http, ep_users.build_blocked_users(count=count, offset=offset))
+        return ep_users.parse_blocked_users_page(data)
+
+    def iter_blocked(
+        self, *, amount: int = 0, page_size: int = 20, max_pages: int | None = None
+    ) -> Iterator[User]:
+        return paginate(
+            lambda cur: self.blocked(count=page_size, offset=cur),
+            amount=amount,
+            max_pages=max_pages,
+            key=id_key,
+        )
+
+    def follow_requests(self, *, count: int = 20, max_time: int = 0) -> tuple[list[User], int, bool]:
+        user_id = self._own_id("user_id_str")
+        spec = ep_users.build_follow_requests(user_id, count=count, max_time=max_time)
+        return ep_users.parse_follow_requests_page(exec_spec(self.http, spec))
+
+    def iter_follow_requests(
+        self, *, amount: int = 0, page_size: int = 20, max_pages: int | None = None
+    ) -> Iterator[User]:
+        return paginate(
+            lambda cur: self.follow_requests(count=page_size, max_time=cur),
+            amount=amount,
+            max_pages=max_pages,
+            key=id_key,
+        )
+
+    def collections(
+        self, sec_uid: str | None = None, *, count: int = 30, cursor: int = 0
+    ) -> tuple[list[Collection], int, bool]:
+        """Your own collections, private ones included, or another user's public ones."""
+        resolved = self.resolve_sec_uid(sec_uid) if sec_uid else self._own_id("sec_user_id")
+        spec = ep_users.build_user_collections(
+            resolved, count=count, cursor=cursor, public_only=bool(sec_uid)
+        )
+        return ep_users.parse_user_collections_page(exec_spec(self.http, spec))
+
+    def iter_collections(
+        self,
+        sec_uid: str | None = None,
+        *,
+        amount: int = 0,
+        page_size: int = 30,
+        max_pages: int | None = None,
+    ) -> Iterator[Collection]:
+        return paginate(
+            lambda cur: self.collections(sec_uid, count=page_size, cursor=cur),
+            amount=amount,
+            max_pages=max_pages,
+            key=id_key,
+        )
+
+    def collection_videos(
+        self, collection_id: str, *, count: int = 30, cursor: int = 0
+    ) -> tuple[list[Video], int, bool]:
+        spec = ep_users.build_collection_videos(collection_id, count=count, cursor=cursor)
+        return ep_users.parse_video_list_page(exec_spec(self.http, spec))
+
+    def iter_collection_videos(
+        self,
+        collection_id: str,
+        *,
+        amount: int = 0,
+        page_size: int = 30,
+        max_pages: int | None = None,
+    ) -> Iterator[Video]:
+        return paginate(
+            lambda cur: self.collection_videos(collection_id, count=page_size, cursor=cur),
             amount=amount,
             max_pages=max_pages,
             key=id_key,
@@ -758,6 +840,91 @@ class AsyncUserService:
             key=id_key,
         ):
             yield v
+
+    async def _own_id(self, field: str) -> str:
+        data = (await self.account_info()).get("data") or {}
+        value = str(data.get(field) or "")
+        if not value:
+            raise exceptions.AuthError("Not logged in")
+        return value
+
+    async def blocked(self, *, count: int = 20, offset: int = 0) -> tuple[list[User], int, bool]:
+        data = await async_exec_spec(self.http, ep_users.build_blocked_users(count=count, offset=offset))
+        return ep_users.parse_blocked_users_page(data)
+
+    def iter_blocked(
+        self, *, amount: int = 0, page_size: int = 20, max_pages: int | None = None
+    ) -> AsyncIterator[User]:
+        return async_paginate(
+            lambda cur: self.blocked(count=page_size, offset=cur),
+            amount=amount,
+            max_pages=max_pages,
+            key=id_key,
+        )
+
+    async def follow_requests(self, *, count: int = 20, max_time: int = 0) -> tuple[list[User], int, bool]:
+        user_id = await self._own_id("user_id_str")
+        spec = ep_users.build_follow_requests(user_id, count=count, max_time=max_time)
+        return ep_users.parse_follow_requests_page(await async_exec_spec(self.http, spec))
+
+    def iter_follow_requests(
+        self, *, amount: int = 0, page_size: int = 20, max_pages: int | None = None
+    ) -> AsyncIterator[User]:
+        return async_paginate(
+            lambda cur: self.follow_requests(count=page_size, max_time=cur),
+            amount=amount,
+            max_pages=max_pages,
+            key=id_key,
+        )
+
+    async def collections(
+        self, sec_uid: str | None = None, *, count: int = 30, cursor: int = 0
+    ) -> tuple[list[Collection], int, bool]:
+        """Your own collections, private ones included, or another user's public ones."""
+        if sec_uid:
+            resolved = await self.resolve_sec_uid(sec_uid)
+        else:
+            resolved = await self._own_id("sec_user_id")
+        spec = ep_users.build_user_collections(
+            resolved, count=count, cursor=cursor, public_only=bool(sec_uid)
+        )
+        return ep_users.parse_user_collections_page(await async_exec_spec(self.http, spec))
+
+    def iter_collections(
+        self,
+        sec_uid: str | None = None,
+        *,
+        amount: int = 0,
+        page_size: int = 30,
+        max_pages: int | None = None,
+    ) -> AsyncIterator[Collection]:
+        return async_paginate(
+            lambda cur: self.collections(sec_uid, count=page_size, cursor=cur),
+            amount=amount,
+            max_pages=max_pages,
+            key=id_key,
+        )
+
+    async def collection_videos(
+        self, collection_id: str, *, count: int = 30, cursor: int = 0
+    ) -> tuple[list[Video], int, bool]:
+        spec = ep_users.build_collection_videos(collection_id, count=count, cursor=cursor)
+        return ep_users.parse_video_list_page(await async_exec_spec(self.http, spec))
+
+    def iter_collection_videos(
+        self,
+        collection_id: str,
+        *,
+        amount: int = 0,
+        page_size: int = 30,
+        max_pages: int | None = None,
+    ) -> AsyncIterator[Video]:
+        return async_paginate(
+            lambda cur: self.collection_videos(collection_id, count=page_size, cursor=cur),
+            amount=amount,
+            max_pages=max_pages,
+            key=id_key,
+        )
 
     async def playlists(
         self, sec_uid: str, *, count: int = 20, cursor: int = 0
