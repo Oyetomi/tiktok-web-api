@@ -20,7 +20,7 @@ from tiktokrapi import (
     cli,
     exceptions,
 )
-from tiktokrapi.im_proto import IMResponse
+from tiktokrapi.im_proto import IMResponse, SendMessageResult
 from tiktokrapi.types import Music, User, UserStats, Video, VideoMeta, VideoStats
 
 
@@ -351,7 +351,7 @@ def test_expanded_cli_commands_and_batch_archive(monkeypatch, tmp_path, capsys):
             recorded_actions.append(("favorite", target))
             return {"status_code": 0}
 
-        def follow(self, user):
+        def follow(self, user, check=False):
             recorded_actions.append(("follow", user))
             return {"status_code": 0}
 
@@ -373,7 +373,7 @@ def test_expanded_cli_commands_and_batch_archive(monkeypatch, tmp_path, capsys):
 
         def direct_send(self, cid, text, conversation_short_id):
             recorded_actions.append(("dm_send", cid, text, conversation_short_id))
-            return IMResponse(cmd=100, status_code=0, log_id="l1")
+            return IMResponse(cmd=100, send_result=SendMessageResult(server_message_id=1))
 
         def direct_messages(self, cid, conversation_short_id, limit=20):
             return IMResponse(cmd=301, status_code=0, log_id="l2", body_raw=b"1234")

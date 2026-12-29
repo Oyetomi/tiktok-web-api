@@ -29,7 +29,8 @@ Web API automation is fragile: TikTok can change endpoints, signatures, and rate
 * Subtitles and plain-text transcripts
 * Disk-streamed video upload with auto hashtag/mention extraction, visibility, scheduling, and comment/duet/stitch controls
 * Photo posts of up to 35 pictures, with a title, cover, and sound
-* Likes, follows, favorites, comments, and direct messages
+* Likes, follows, favorites, and comments
+* Direct messages: receive them live, send text, posts, and pictures, react, and unsend
 * The private/public switch, blocking, and answering follow requests
 * TikTok Studio analytics for your account and posts, plus your collections, follow requests, and blocked accounts
 * Per-client proxy, locale, device profiles (Mac, Windows, Linux, Android, iOS), and request pacing
@@ -291,12 +292,14 @@ for comment in cl.iter_comments(video.id, amount=50):
 
 ```python
 cl.like(video.id)
-cl.follow("@khaby.lame")
+cl.follow("@khaby.lame", check=True)
 
 cl.comment(video.id, "Great video!", check=True)
 ```
 
 Action methods return TikTok's raw JSON. By default a rejected action does not raise, so either check that `status_code` is `0` or pass `check=True` to raise `ActionBlocked`.
+
+TikTok can also answer "OK" to a follow and quietly ignore it. With `check=True`, `follow` and `unfollow` look at the profile afterwards and raise `ActionBlocked` if nothing changed.
 
 ### Upload a video (*login*)
 
@@ -365,12 +368,47 @@ for message in messages:
     print(message.sender, message.text)
 
 if messages:
-    cl.direct_send(
-        messages[0].conversation_id,
-        "Hello from tiktokrapi",
-        conversation_short_id=messages[0].conversation_short_id,
-    )
+    chat = messages[0].conversation_id
+    short_id = messages[0].conversation_short_id
+
+    cl.direct_send(chat, "Hello from tiktokrapi", conversation_short_id=short_id, check=True)
+    cl.direct_share(chat, video, conversation_short_id=short_id, check=True)
+    cl.direct_send_photo(chat, "photo.jpg", conversation_short_id=short_id, check=True)
 ```
+
+TikTok can accept a message and still not deliver it, for example when the other person only takes messages from friends. `check=True` raises `ActionBlocked` with the reason. Without it, look at `send_result.refused` and `send_result.refusal` on the reply.
+
+TikTok also limits accounts that send automated messages, and may then refuse everything they send, even plain text.
+
+### Receive direct messages live (*login*)
+
+Register a function for each kind of event, then call `run()`:
+
+```python
+bot = cl.direct_listener()
+
+@bot.on("text")
+def answer(event):
+    print(event.sender, event.text)
+    if event.text == "ping":
+        cl.direct_send(event.conversation_id, "pong", conversation_short_id=event.conversation_short_id)
+
+bot.run()  # until bot.stop() or a limit
+```
+
+| Kind | When | Details in |
+|---|---|---|
+| `message` | Any new message | `event.message`, `event.is_request` |
+| `text`, `post`, `picture`, `other` | A new message of that kind | `event.text`, `event.message.post_id` |
+| `reaction` | Someone added or removed a reaction | `event.reactions` (everyone's reactions now), `event.message_id` |
+| `unsent` | A message was unsent | `event.message_id` |
+| `typing` | Someone is typing | `event.sender` |
+| `all` | Every event above | `event.kind` |
+| `reconnect` | The connection dropped and is being reopened | The function gets a `LiveReconnect` (`attempt`, `delay`, `error`) |
+
+What you send yourself, here or in the app, is left out unless you pass `include_own=True`. To loop over events instead, use `stream_direct_events()`, which takes the same options.
+
+When the connection drops, it is reopened and the messages you missed are fetched. If it can't be restored after 10 tries in a row (`max_reconnects`), `MessagesDisconnected` is raised.
 
 ## Command Line
 
@@ -406,11 +444,14 @@ tiktokrapi block spammer                    # --undo to unblock
 tiktokrapi visibility <link> friends        # public | friends | private (also: delete <link>)
 tiktokrapi dm list                          # conversations and their IDs
 tiktokrapi dm send <conv_id> "Hi" --short-id 12345
+tiktokrapi dm share <conv_id> <link> --short-id 12345            # send a post
+tiktokrapi dm photo <conv_id> photo.jpg --short-id 12345         # send a picture
 
 # Your account
 tiktokrapi login                            # choose how to log in (qr, password, email, session, cdp)
 tiktokrapi me                               # your profile
 tiktokrapi inbox                            # recent direct messages
+tiktokrapi dm watch                         # new messages as they arrive, until Ctrl-C
 tiktokrapi notifications                    # likes, comments, and new followers (--counts for unread totals)
 tiktokrapi analytics --days 28              # views, followers, and audience (or pass a link to one of your posts)
 tiktokrapi collections                      # your collections (or @user, or a collection ID for its videos)
@@ -585,7 +626,7 @@ These methods need a login, except for reading comments and replies. The ones th
 |---|---|
 | `like(video_id)` / `unlike(video_id)` | Like or unlike a video |
 | `favorite(video_id, sec_uid=...)` / `unfavorite(video_id, sec_uid=...)` | Save or unsave a video |
-| `follow(username)` / `unfollow(username)` | Follow or unfollow a user; `user_id` and `sec_user_id` also work |
+| `follow(username)` / `unfollow(username)` | Follow or unfollow a user; `user_id` and `sec_user_id` also work. `check=True` confirms it on the profile |
 | `repost(video_id)` / `unrepost(video_id)` | Repost a video or remove the repost |
 | `comments(video_id)` / `iter_comments(video_id)` | Comments on a video |
 | `comment_replies(video_id, comment_id)` / `iter_comment_replies(video_id, comment_id)` | Replies to a comment |
@@ -612,7 +653,11 @@ These methods need a login, except for reading comments and replies. The ones th
 | `direct_conversation_info(conversation_id, conversation_short_id=...)` | Details of a conversation |
 | `direct_create_conversation(user_ids)` | Open or create a conversation |
 | `direct_messages(conversation_id, conversation_short_id=...)` | Messages in a conversation |
+| `direct_listener()` | Call your functions as messages arrive |
+| `stream_direct_events()` | Loop over messages, reactions, unsends, and typing as they happen; reconnects on its own |
 | `direct_send(conversation_id, text, conversation_short_id=...)` | Send a text message |
+| `direct_share(conversation_id, post, conversation_short_id=...)` | Send a TikTok post (a link, an ID, or a `Video`) |
+| `direct_send_photo(conversation_id, photo, conversation_short_id=...)` | Send a picture (PNG, JPEG, or WebP), stored encrypted |
 | `direct_react(conversation_id, conversation_short_id=..., server_message_id=..., key=...)` | Add an emoji reaction; `remove=True` takes it off |
 | `direct_recall_message(conversation_id, conversation_short_id=..., server_message_id=...)` | Unsend a message for everyone |
 | `direct_delete_message(conversation_id, conversation_short_id=..., message_id=...)` | Delete a message for yourself |
@@ -651,8 +696,9 @@ except TikTokError as e:
 | `RateLimited` | TikTok returned HTTP 429 and any retries ran out |
 | `NetworkError` | The connection or proxy failed, or TikTok returned a server error, and any retries ran out |
 | `LiveDisconnected` | The connection to a LIVE was lost and could not be restored (a kind of `NetworkError`) |
+| `MessagesDisconnected` | The connection for direct messages was lost and could not be restored (a kind of `NetworkError`) |
 | `NotLive` | The user or room is not LIVE (a kind of `NotFound`) |
-| `ActionBlocked` | TikTok rejected an action called with `check=True` |
+| `ActionBlocked` | TikTok rejected an action called with `check=True`, ignored a follow, or did not deliver a message |
 | `PrivateAccount` | The account or video is private |
 | `SignatureError` | The response was still empty after a token refresh and retry |
 | `NotFound` | The user, video, sound, or hashtag does not exist, or a video has no subtitles |
@@ -759,7 +805,7 @@ async def main():
 asyncio.run(main())
 ```
 
-It has the same methods as `Client`, except for `start_qr_login`, `dump_session`, and `load_session`. Await normal methods and use `async for` with `iter_*` and `stream_live_events()`. With `live_listener()`, use `await live.run()`; the functions you register can be `async`.
+It has the same methods as `Client`, except for `start_qr_login`, `dump_session`, and `load_session`. Await normal methods and use `async for` with `iter_*`, `stream_live_events()`, and `stream_direct_events()`. With `live_listener()` and `direct_listener()`, use `await listener.run()`; the functions you register can be `async`.
 
 ## Plugins
 
@@ -837,12 +883,17 @@ Last checked against TikTok on **2026-12-29**.
 | Videos & Feeds | `fyp`, `preload`, `following_feed`, `related`, `explore_categories`, `explore`, `video_info` (including HTML hydration fallback), `video_download` (sync & async streaming), `photo_download`, `video_subtitles`, `video_transcript` |
 | Discovery & LIVE | `search`, `search_videos`, `search_users`, `search_users_typed`, `search_suggest`, `search_live`, `live_user_room`, `is_user_live`, `live_room_info`, `live_rooms_info`, `live_check_alive`, `live_gift_list`, `live_poll_messages`, `iter_live_events`, `stream_live_events` (including recovery from dropped connections and the end of a LIVE), `live_listener`, `hashtag_detail`, `hashtag_info`, `hashtag_videos`, `music_detail`, `music_videos`, `music_download` |
 | Analytics | `account_analytics`, `video_analytics` (on a photo post), `insights` |
-| Comments | `comments`, `comment_replies`, `comment`, `comment_like`, `comment_unlike`, `comment_delete` |
-| Actions | `like`, `unlike`, `follow`, `unfollow`, `block`, `unblock`, `accept_follow_request`, `decline_follow_request`, `favorite`, `unfavorite`, `upload`, `photo_upload` (without a sound), `delete_video`, `set_private` |
-| Messages | `direct_inbox` (`cmd=204`), `direct_conversations` (`cmd=2006`) |
+| Comments | `comments`, `comment_replies`; `comment`, `comment_like`, `comment_unlike`, `comment_delete` (before the Python signer) |
+| Actions | `like` and `unlike` (before the Python signer), `block`, `unblock`, `accept_follow_request`, `decline_follow_request`, `favorite` and `unfavorite` (before the Python signer), `upload`, `photo_upload` (without a sound), `delete_video`, `set_private` |
+| Messages | `direct_inbox`, `direct_conversations`, `direct_create_conversation`, `direct_messages`, `direct_send`, `direct_react`, `direct_recall_message`, `direct_delete_message`, `direct_mark_read`, `direct_typing`, `stream_direct_events` |
 | Client | Native `AsyncClient` (`curl_cffi.AsyncSession`) reads, iterators, and streaming download; `ServiceRegistry`/`AsyncServiceRegistry`; plugins; `FileSessionStore` |
 
-**Verified against `tiktok-48-4-2.apk` & unit-tested (not yet mutated or confirmed live on web):** `direct_send` (`cmd=100`), `direct_messages` (`cmd=301`), `direct_conversation_info` (`cmd=608`), `direct_create_conversation` (`cmd=609`), `direct_mark_read` (`cmd=604`), `direct_delete_conversation` (`cmd=603`), `direct_delete_message` (`cmd=701`), `direct_recall_message` (`cmd=702`), `direct_react` (`cmd=705`), `direct_typing` (`cmd=411`), `repost`/`unrepost`, `live_send_chat`, password login, `login_email_code`, `login_by_sessionid`, `comment_reply`, `direct_relations` (returned `status_code=4`), `visibility`, and `ProxyPool`.
+**Verified against `tiktok-48-4-2.apk` & unit-tested (not yet mutated or confirmed live on web):** `direct_conversation_info` (`cmd=608`), `direct_delete_conversation` (`cmd=603`), `repost`/`unrepost`, `live_send_chat`, password login, `login_email_code`, `login_by_sessionid`, `comment_reply`, `direct_relations` (returned `status_code=4`), `visibility`, and `ProxyPool`.
+
+**Not working or not delivered in tests:**
+
+- `follow`: TikTok answered "OK" but ignored every follow sent through the library. `check=True` reports this. `unfollow` has not been rechecked.
+- `direct_share` and `direct_send_photo`: the picture was stored, but TikTok refused both messages. The test account was refused plain text soon afterwards, so the cause may be a limit on that account.
 
 ## Development
 

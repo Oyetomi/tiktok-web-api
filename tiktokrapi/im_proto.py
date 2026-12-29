@@ -58,9 +58,27 @@ CMD_MODIFY_MESSAGE_PROPERTY = 705
 CMD_GET_STRANGER_CONVERSATION_LIST = 1000
 CMD_GET_STRANGER_MESSAGES = 1001
 CMD_GET_USER_CONVERSATION_LIST = 2006
+CMD_MEDIA_UPLOAD_CONFIG = 2059
 CMD_PIN_MESSAGE = 2203
 CMD_UNPIN_MESSAGE = 2204
 CMD_GET_PIN_MESSAGES = 2205
+
+# Sent to us over the live connection
+CMD_NEW_MESSAGE_NOTIFY = 500
+CMD_INPUT_STATUS_NOTIFY = 510
+
+# `MessageBody.message_type`
+MSG_TYPE_TEXT = 7
+MSG_TYPE_POST = 8
+MSG_TYPE_NOTE = 15  # a system note without text, for example when a chat is opened
+MSG_TYPE_PICTURE = 1802
+MSG_TYPE_FIRST_COMMAND = 50_000  # types from here up are instructions to the app
+MSG_TYPE_UNSENT = 50021
+MSG_TYPE_REACTION = 70002
+
+# `MessageBody.status`
+MSG_STATUS_DELETED = 1  # only for the account that deleted it
+MSG_STATUS_UNSENT = 3
 
 # Verified enum constants (`tiktok-48-4-2.apk`)
 # ConversationType (`classes8.dex`, X.0EZw)
@@ -272,15 +290,26 @@ def encode_send_message_body(
     *,
     conversation_id: str,
     conversation_short_id: int,
-    text: str,
+    text: str = "",
     conversation_type: int = CONV_TYPE_ONE_TO_ONE,
     message_type: int = 7,
     ticket: str = "",
     client_message_id: str | None = None,
     ext: dict[str, str] | None = None,
+    content: dict[str, Any] | None = None,
+    content_pb: bytes = b"",
+    scene: str = "",
 ) -> bytes:
-    """Encode `SendMessageRequestBody` (cmd=100)."""
-    content_json = json.dumps({"text": text}, separators=(",", ":"))
+    """Encode `SendMessageRequestBody` (cmd=100).
+
+    A message is `text`, or JSON `content` (a shared post), or protobuf `content_pb` (a picture).
+    """
+    if content_pb:
+        content_json = ""
+    else:
+        content_json = json.dumps(
+            {"text": text} if content is None else content, separators=(",", ":")
+        )
     parts = [
         field_str(1, conversation_id),
         field_varint(2, conversation_type),
@@ -293,7 +322,35 @@ def encode_send_message_body(
     if ticket:
         parts.append(field_str(7, ticket))
     parts.append(field_str(8, client_message_id or str(uuid.uuid4())))
+    if content_pb:
+        parts.append(field_bytes(13, content_pb))
+    if scene:
+        parts.append(field_str(14, scene))
     return b"".join(parts)
+
+
+def encode_picture_content(*, uri: str, decrypt_key: str, width: int, height: int) -> bytes:
+    """Encode `MessageContent.picture_card` for an image already stored with encryption."""
+    size = field_varint(1, width) + field_varint(2, height)
+    image = field_str(1, uri) + field_bytes(5, size) + field_str(6, decrypt_key)
+    previews = ("You sent a \U0001f4f7", "sent a \U0001f4f7", "[Photo]")
+    hint = b"".join(field_bytes(i, field_str(1, text)) for i, text in enumerate(previews, 1))
+    extra = {
+        "image_width": str(width),
+        "image_height": str(height),
+        "decrypt_key": decrypt_key,
+        "quote_preview": "dm_cam_preview_photo",
+        "sender_preview": "sender_preview",
+    }
+    query = field_bytes(1, field_str(1, uri) + field_map_str_str(2, extra))
+    return field_bytes(4, field_bytes(1, image) + field_bytes(3, hint) + field_bytes(200, query))
+
+
+def reaction_key(emoji: str) -> str:
+    """TikTok's name for a reaction. A heart is the double-tap like, which has its own name."""
+    if emoji.startswith("e:"):
+        return emoji
+    return "e:love" if emoji in ("\u2764", "\u2764\ufe0f", "love") else f"e:{emoji}"
 
 
 def encode_messages_in_conversation_body(
@@ -582,6 +639,33 @@ class DirectMessage:
     version: int = 0
     status: int = 0
     sec_sender: str = ""
+    reactions: dict[str, list[int]] = field(default_factory=dict)  # emoji -> user IDs
+    content_pb: bytes = b""
+
+    @property
+    def kind(self) -> str:
+        """`text`, `post` (a shared TikTok post), `picture`, or `other`."""
+        kinds = {MSG_TYPE_TEXT: "text", MSG_TYPE_POST: "post", MSG_TYPE_PICTURE: "picture"}
+        return kinds.get(self.message_type, "other")
+
+    @property
+    def visible(self) -> bool:
+        """False for TikTok's own bookkeeping and for messages you deleted, which apps don't show."""
+        bookkeeping = self.message_type == MSG_TYPE_NOTE or self.message_type >= MSG_TYPE_FIRST_COMMAND
+        return not bookkeeping and self.status != MSG_STATUS_DELETED
+
+    @property
+    def unsent(self) -> bool:
+        return self.status == MSG_STATUS_UNSENT
+
+    @property
+    def post_id(self) -> str:
+        """The ID of the shared TikTok post, or an empty string."""
+        if self.message_type != MSG_TYPE_POST:
+            return ""
+        with contextlib.suppress(ValueError, AttributeError):
+            return str(json.loads(self.content).get("itemId") or "")
+        return ""
 
     @property
     def text(self) -> str:
@@ -650,6 +734,39 @@ class SendMessageResult:
     conversation: ConversationInfo | None = None
     inbox_page_category: int = INBOX_CATEGORY_NORMAL
     filter_reason: int = FILTER_REASON_NONE
+
+    @property
+    def refused(self) -> bool:
+        """Whether TikTok rejected the message. The request itself still succeeds."""
+        return self.check_code != 0 or self.status != 0
+
+    @property
+    def refusal(self) -> str:
+        """Why the message was rejected, in plain words. Empty when it was sent."""
+        if not self.refused:
+            return ""
+        notice, tips = "", ""
+        with contextlib.suppress(ValueError, AttributeError):
+            info = json.loads(self.check_message).get("status_msg") or {}
+            notice = str(info.get("notice_code") or "")
+            tips = str((info.get("msg_content") or {}).get("tips") or "")
+        if notice == "receiver_permission_off":
+            return "This person doesn't accept messages from you."
+        if "{{" in tips:  # the app puts a link here, in the middle of the next sentence
+            tips = tips.split("{{")[0].rpartition(". ")[0] + "."
+        return tips or notice or f"TikTok gave no reason (code {self.check_code})."
+
+
+@dataclass
+class MediaUploadConfig:
+    """Where and how to store a picture for a message (cmd=2059)."""
+
+    kind: int = 0  # 1 image, 2 video, 3 audio, 4 file
+    space: str = ""
+    host: str = ""
+    access_key: str = ""
+    secret_key: str = field(default="", repr=False)
+    session_token: str = field(default="", repr=False)
 
 
 @dataclass
@@ -727,6 +844,8 @@ class IMResponse:
     create_conversation: CreateConversationResult | None = None
     modify_property: ModifyPropertyResult | None = None
     recall_result: RecallMessageResult | None = None
+    server_time_ms: int = 0
+    media_uploads: list[MediaUploadConfig] = field(default_factory=list)
 
 
 def _decode_map_entry(buf: bytes) -> tuple[str, str] | None:
@@ -771,7 +890,37 @@ def decode_message_body(buf: bytes) -> DirectMessage:
             msg.status = int(val)
         elif fnum == 14 and wtype == WIRE_BYTES:
             msg.sec_sender = val.decode("utf-8", "replace")
+        elif fnum == 15 and wtype == WIRE_BYTES:
+            emoji, users = _decode_reaction(val)
+            if users:  # TikTok keeps listing a reaction after everyone removed it
+                msg.reactions[emoji] = users
+        elif fnum == 20 and wtype == WIRE_BYTES:
+            msg.content_pb = bytes(val)
     return msg
+
+
+def _decode_reaction(buf: bytes) -> tuple[str, list[int]]:
+    key, users = "", []
+    for fnum, wtype, val in decode_fields(buf):
+        if fnum == 1 and wtype == WIRE_BYTES:
+            key = val.decode("utf-8", "replace")
+        elif fnum == 2 and wtype == WIRE_BYTES:
+            for _, item_type, item in decode_fields(val):
+                if item_type == WIRE_BYTES:
+                    users += [int(v) for n, w, v in decode_fields(item) if n == 1 and w == WIRE_VARINT]
+    name = key.removeprefix("e:")
+    return ("\u2764\ufe0f" if name == "love" else name), users
+
+
+def _decode_media_upload(buf: bytes) -> MediaUploadConfig:
+    names = {2: "space", 3: "host", 6: "access_key", 7: "session_token", 8: "secret_key"}
+    config = MediaUploadConfig()
+    for fnum, wtype, val in decode_fields(buf):
+        if fnum == 1 and wtype == WIRE_VARINT:
+            config.kind = int(val)
+        elif fnum in names and wtype == WIRE_BYTES:
+            setattr(config, names[fnum], val.decode("utf-8", "replace"))
+    return config
 
 
 def decode_conversation_core_info(buf: bytes) -> ConversationCoreInfo:
@@ -983,6 +1132,8 @@ def decode_response_envelope(buf: bytes) -> IMResponse:
             resp.body_raw = val
         elif fnum == 7 and wtype == WIRE_BYTES:
             resp.log_id = val.decode("utf-8", "replace")
+        elif fnum == 10 and wtype == WIRE_VARINT:
+            resp.server_time_ms = int(val)
 
     if resp.body_raw:
         for bfnum, bwtype, bval in decode_fields(resp.body_raw):
@@ -1009,4 +1160,10 @@ def decode_response_envelope(buf: bytes) -> IMResponse:
                 resp.modify_property = decode_modify_property_response(bval)
             elif bfnum == CMD_GET_USER_CONVERSATION_LIST:
                 resp.conversation_list = decode_conversation_list_response(bval)
+            elif bfnum == CMD_MEDIA_UPLOAD_CONFIG:
+                resp.media_uploads = [
+                    _decode_media_upload(cval)
+                    for cfnum, cwtype, cval in decode_fields(bval)
+                    if cfnum == 1 and cwtype == WIRE_BYTES
+                ]
     return resp

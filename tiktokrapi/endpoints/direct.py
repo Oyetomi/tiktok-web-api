@@ -1,9 +1,12 @@
 """Sans-I/O endpoint specs and protobuf envelope builders for Direct Messages (IM)."""
 from __future__ import annotations
 
+import hashlib
 import itertools
+from typing import Any
+from urllib.parse import urlencode
 
-from .. import config
+from .. import config, exceptions
 from ..im_proto import (
     CMD_CREATE_CONVERSATION_V2,
     CMD_DELETE_CONVERSATION,
@@ -12,6 +15,7 @@ from ..im_proto import (
     CMD_GET_MESSAGES_BY_USER_COMBO,
     CMD_GET_USER_CONVERSATION_LIST,
     CMD_MARK_CONVERSATION_READ,
+    CMD_MEDIA_UPLOAD_CONFIG,
     CMD_MESSAGES_IN_CONVERSATION,
     CMD_MODIFY_MESSAGE_PROPERTY,
     CMD_RECALL_MESSAGE,
@@ -25,6 +29,7 @@ from ..im_proto import (
     PROP_OP_REMOVE,
     REACTION_TYPE_EMOJI,
     SORT_ACTIVE_TIME,
+    IMResponse,
     encode_create_conversation_v2_body,
     encode_delete_conversation_body,
     encode_delete_message_body,
@@ -38,7 +43,9 @@ from ..im_proto import (
     encode_request_envelope,
     encode_send_input_status_body,
     encode_send_message_body,
+    reaction_key,
 )
+from ..types import Video
 from . import RequestSpec
 
 _SEQ = itertools.count(10001)
@@ -56,6 +63,7 @@ IM_PATH_DELETE_MESSAGE = "/v1/message/delete"
 IM_PATH_RECALL_MESSAGE = "/v1/message/recall"
 IM_PATH_SET_PROPERTY = "/v1/message/set_property"
 IM_PATH_INPUT_STATUS = "/v1/client/input_status"
+IM_PATH_UPLOAD_CONFIG = "/v1/media/upload_config"
 
 # These POSTs only read, so they are safe to retry.
 IM_READ_PATHS = frozenset({
@@ -63,7 +71,78 @@ IM_READ_PATHS = frozenset({
     IM_PATH_MESSAGES,
     IM_PATH_CONVERSATIONS,
     IM_PATH_CONVERSATION_INFO,
+    IM_PATH_UPLOAD_CONFIG,
 })
+
+# How tiktok.com introduces itself to the live message connection
+_WS_APP_ID, _WS_PRODUCT_ID = 1459, 9
+_WS_APP_KEY, _WS_SALT = "e1bd35ec9db7b8d846de66ed140b1ad9", "f8a69f1719916z"
+
+
+def im_ws_url(device_id: str, *, im_host: str) -> str:
+    """The address that delivers new messages to this device."""
+    secret = f"{_WS_PRODUCT_ID}{_WS_APP_KEY}{device_id}{_WS_SALT}"
+    query = {
+        "aid": _WS_APP_ID,
+        "fpid": _WS_PRODUCT_ID,
+        "device_id": device_id,
+        "access_key": hashlib.md5(secret.encode()).hexdigest(),
+        "device_platform": "web",
+        "version_code": "1.0.0",
+    }
+    return f"wss://{im_host.replace('im-api', 'im-ws', 1)}/ws/v2?{urlencode(query)}"
+
+
+def post_message_content(video: Video) -> dict[str, Any]:
+    """What a shared TikTok post looks like inside a message."""
+    if not video.id or video.author is None:
+        raise ValueError("this post has no ID or author, so it cannot be shared")
+    avatar = video.author.avatar_medium or video.author.avatar_thumb or ""
+    cover = (video.video.cover if video.video else "") or (video.images[0] if video.images else "")
+    return {
+        "aweType": 810 if video.images else 800,
+        "itemId": video.id,
+        "uid": video.author.id,
+        "secUID": video.author.sec_uid,
+        "content_thumb": {"url_list": [avatar], "uri": avatar},
+        "content_name": video.author.unique_id,
+        "cover_url": {"url_list": [cover], "uri": cover},
+        "cover_width": video.video.width if video.video else 0,
+        "cover_height": video.video.height if video.video else 0,
+    }
+
+
+def check_sent(reply: IMResponse) -> None:
+    """Raise `ActionBlocked` if TikTok took the request but did not deliver the message."""
+    result = reply.send_result
+    reason, code = "", reply.status_code
+    if code:
+        reason = reply.error_desc
+    elif result is None:
+        reason = "TikTok did not confirm it"
+    elif result.refused:
+        reason, code = result.refusal, result.check_code or result.status
+    else:
+        return
+    raise exceptions.ActionBlocked(
+        f"TikTok did not deliver the message: {reason or 'no reason given'}",
+        status_code=code,
+        status_msg=reason,
+        raw={"check_message": result.check_message if result else ""},
+    )
+
+
+def build_im_upload_config_envelope(*, device_id: str, device_platform: str) -> bytes:
+    return encode_request_envelope(
+        cmd=CMD_MEDIA_UPLOAD_CONFIG,
+        sequence_id=next(_SEQ),
+        body_field_tag=CMD_MEDIA_UPLOAD_CONFIG,
+        body_bytes=b"",
+        device_id=device_id,
+        device_platform=device_platform,
+    )
+
+
 
 
 def build_direct_relations(
@@ -142,11 +221,14 @@ def build_im_send_envelope(
     device_platform: str,
     conversation_id: str,
     conversation_short_id: int,
-    text: str,
+    text: str = "",
     conversation_type: int = CONV_TYPE_ONE_TO_ONE,
     message_type: int = 7,
     ticket: str = "",
     client_message_id: str | None = None,
+    content: dict[str, Any] | None = None,
+    content_pb: bytes = b"",
+    scene: str = "",
 ) -> bytes:
     body = encode_send_message_body(
         conversation_id=conversation_id,
@@ -156,6 +238,9 @@ def build_im_send_envelope(
         message_type=message_type,
         ticket=ticket,
         client_message_id=client_message_id,
+        content=content,
+        content_pb=content_pb,
+        scene=scene,
     )
     return encode_request_envelope(
         cmd=CMD_SEND_MESSAGE,
@@ -388,7 +473,7 @@ def build_im_react_envelope(
         conversation_id=conversation_id,
         conversation_short_id=conversation_short_id,
         server_message_id=server_message_id,
-        key=key,
+        key=reaction_key(key),
         value=value,
         operation=PROP_OP_REMOVE if remove else PROP_OP_ADD,
         reaction_type=reaction_type,

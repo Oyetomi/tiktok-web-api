@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config, exceptions
+from ._direct_engine import DirectEvent
 from ._live_engine import LiveReconnect
 from .async_http import AsyncHttpClient
 from .auth.cdp import harvest_cdp_settings
@@ -29,7 +30,7 @@ from .im_proto import (
     RecallMessageResult,
     SendMessageResult,
 )
-from .live import AsyncLiveListener, LiveListener
+from .live import AsyncDirectListener, AsyncLiveListener, DirectListener, LiveListener
 from .mixins.account import AccountMixin
 from .mixins.analytics import AnalyticsMixin
 from .mixins.auth import AuthMixin
@@ -105,6 +106,7 @@ __all__ = [
     "AnalyticsSeries",
     "AnalyticsShare",
     "AsyncClient",
+    "AsyncDirectListener",
     "AsyncLiveListener",
     "AsyncHttpClient",
     "AsyncServiceRegistry",
@@ -118,6 +120,8 @@ __all__ = [
     "CreateConversationResult",
     "DebugRecorderPlugin",
     "DeviceProfile",
+    "DirectEvent",
+    "DirectListener",
     "DirectMessage",
     "ExploreCategory",
     "FileSessionStore",

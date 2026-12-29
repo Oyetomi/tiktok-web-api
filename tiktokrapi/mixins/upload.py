@@ -45,6 +45,7 @@ from .. import config
 from .._images import image_info
 from ..endpoints.interact import post_visibility
 from ..exceptions import TikTokError, UploadError
+from ..im_proto import MediaUploadConfig
 from ._base import _ClientMixinBase
 
 if TYPE_CHECKING:
@@ -479,9 +480,45 @@ class UploadMixin(_ClientMixinBase):
         )
 
     def _upload_photo(self, data: bytes, auth: Any, *, attempts: int) -> str:
-        """Store one image and return the URI that TikTok knows it by."""
-        query = "Version=2018-08-01&ServiceId=photomode"
-        url = f"{UPLOAD_API}?Action=ApplyImageUpload&{query}&FileSize={len(data)}"
+        """Store one image for a post and return the URI that TikTok knows it by."""
+        stored = self._store_image(data, auth, api=UPLOAD_API, space="photomode", attempts=attempts)
+        if not stored.get("Uri"):
+            raise UploadError(f"CommitImageUpload gave no photo URI: {stored}")
+        return str(stored["Uri"])
+
+    def _store_message_photo(self, data: bytes, place: MediaUploadConfig) -> tuple[str, str]:
+        """Store one image for a direct message, encrypted. Returns its URI and the key to open it."""
+        from requests_auth_aws_sigv4 import AWSSigV4
+
+        auth = AWSSigV4(
+            "imagex",
+            region="ap-singapore-1",
+            aws_access_key_id=place.access_key,
+            aws_secret_access_key=place.secret_key,
+            aws_session_token=place.session_token,
+        )
+        encrypt = {"name": "Encryption", "input": {"Config": {"copies": "cipher_v2"}}}
+        stored = self._store_image(
+            data, auth, api=f"https://{place.host}/", space=place.space, attempts=3, steps=[encrypt]
+        )
+        encrypted = stored.get("Encryption") or {}
+        if not encrypted.get("Uri") or not encrypted.get("SecretKey"):
+            raise UploadError("TikTok did not encrypt the picture, so it was not sent")
+        return str(encrypted["Uri"]), str(encrypted["SecretKey"])
+
+    def _store_image(
+        self,
+        data: bytes,
+        auth: Any,
+        *,
+        api: str,
+        space: str,
+        attempts: int,
+        steps: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Upload one image, run `steps` on it, and return what TikTok says about the result."""
+        query = f"Version=2018-08-01&ServiceId={space}"
+        url = f"{api}?Action=ApplyImageUpload&{query}&FileSize={len(data)}"
         r = self.http.raw_request(
             "GET",
             url,
@@ -525,8 +562,8 @@ class UploadMixin(_ClientMixinBase):
         else:
             raise UploadError(f"photo upload failed: {error}")
 
-        url = f"{UPLOAD_API}?Action=CommitImageUpload&{query}"
-        body = json.dumps({"SessionKey": session_key})
+        url = f"{api}?Action=CommitImageUpload&{query}"
+        body = json.dumps({"SessionKey": session_key, **({"Functions": steps} if steps else {})})
         headers = _aws_sign_headers(auth, "POST", url, body=body, ua=self.ua)
         r = self.http.raw_request(
             "POST",
@@ -537,9 +574,7 @@ class UploadMixin(_ClientMixinBase):
             repeatable=True,
         )
         results = self._upload_result(r, "CommitImageUpload").get("Results") or [{}]
-        if not results[0].get("Uri"):
-            raise UploadError(f"CommitImageUpload gave no photo URI: {results}")
-        return str(results[0]["Uri"])
+        return dict(results[0])
 
     @staticmethod
     def _upload_result(response: Any, step: str) -> dict[str, Any]:

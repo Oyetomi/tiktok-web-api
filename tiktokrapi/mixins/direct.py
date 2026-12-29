@@ -6,8 +6,13 @@ HTTP paths and protobuf wire tags verified from `tiktok-48-4-2.apk`
 """
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
+from .._direct_engine import DirectEvent
+from .._images import image_info
+from .._live_engine import LiveReconnect
 from ..im_proto import (
     CONV_TYPE_ONE_TO_ONE,
     INPUT_SCENE_UNKNOWN,
@@ -15,6 +20,8 @@ from ..im_proto import (
     SORT_ACTIVE_TIME,
     IMResponse,
 )
+from ..live import DirectListener
+from ..types import Video
 from ._base import _ClientMixinBase
 
 
@@ -166,8 +173,14 @@ class DirectMixin(_ClientMixinBase):
         ticket: str = "",
         client_message_id: str | None = None,
         im_host: str | None = None,
+        check: bool = False,
     ) -> IMResponse:
-        """Send a text DM via `POST /v1/message/send` (cmd=100; decoded into `send_result`)."""
+        """Send a text DM via `POST /v1/message/send` (cmd=100; decoded into `send_result`).
+
+        TikTok can accept the request and still not deliver the message: see
+        `send_result.refused` and `send_result.refusal`, or pass `check=True` to get
+        `ActionBlocked` instead.
+        """
         return self._services().direct.send(
             conversation_id,
             text,
@@ -177,7 +190,100 @@ class DirectMixin(_ClientMixinBase):
             ticket=ticket,
             client_message_id=client_message_id,
             im_host=im_host,
+            check=check,
         )
+
+    def direct_share(
+        self,
+        conversation_id: str,
+        post: str | Video,
+        *,
+        conversation_short_id: int,
+        conversation_type: int = CONV_TYPE_ONE_TO_ONE,
+        ticket: str = "",
+        im_host: str | None = None,
+        check: bool = False,
+    ) -> IMResponse:
+        """Send a TikTok post (a link, an ID, or a `Video`) as a direct message."""
+        return self._services().direct.share_post(
+            conversation_id,
+            post if isinstance(post, Video) else self.video_info(post),
+            conversation_short_id=conversation_short_id,
+            conversation_type=conversation_type,
+            ticket=ticket,
+            im_host=im_host,
+            check=check,
+        )
+
+    def direct_send_photo(
+        self,
+        conversation_id: str,
+        photo: str | Path,
+        *,
+        conversation_short_id: int,
+        conversation_type: int = CONV_TYPE_ONE_TO_ONE,
+        ticket: str = "",
+        im_host: str | None = None,
+        check: bool = False,
+    ) -> IMResponse:
+        """Send a picture (PNG, JPEG, or WebP) as a direct message. TikTok stores it encrypted."""
+        data = Path(photo).expanduser().read_bytes()
+        _, width, height = image_info(data)
+        direct = self._services().direct
+        uri, key = self._store_message_photo(data, direct.upload_config(im_host=im_host))
+        return direct.send_picture(
+            conversation_id,
+            conversation_short_id=conversation_short_id,
+            uri=uri,
+            decrypt_key=key,
+            width=width,
+            height=height,
+            conversation_type=conversation_type,
+            ticket=ticket,
+            im_host=im_host,
+            check=check,
+        )
+
+    def stream_direct_events(
+        self,
+        *,
+        include_own: bool = False,
+        max_events: int = 0,
+        duration_s: float = 0.0,
+        recv_timeout: float = 5.0,
+        max_reconnects: int | None = 10,
+        on_reconnect: Callable[[LiveReconnect], Any] | None = None,
+        stop: Callable[[], bool] | None = None,
+        im_host: str | None = None,
+    ) -> Iterator[DirectEvent]:
+        """Yield direct messages, reactions, unsends, and typing as they happen.
+
+        Starts from now: use `direct_messages` for older ones. What you do yourself, here or in
+        the TikTok app, is left out unless `include_own` is set.
+
+        When the connection drops it is reopened and the messages that were missed are fetched.
+        The stream gives up with `MessagesDisconnected` after `max_reconnects` failed attempts in
+        a row (0 never reconnects, `None` never gives up). `on_reconnect` is called before each
+        attempt. It finishes after `max_events`, after `duration_s`, or soon after `stop()`
+        returns True.
+        """
+        return self._services().direct.stream_events(
+            include_own=include_own,
+            max_events=max_events,
+            duration_s=duration_s,
+            recv_timeout=recv_timeout,
+            max_reconnects=max_reconnects,
+            on_reconnect=on_reconnect,
+            stop=stop,
+            im_host=im_host,
+        )
+
+    def direct_listener(self, **options: Any) -> DirectListener:
+        """Handle direct messages with functions: register them with `.on(...)`, then `.run()`.
+
+        Takes the same options as `stream_direct_events`, except `on_reconnect` and `stop`.
+        """
+        return DirectListener(self, **options)
 
     def direct_mark_read(
         self,

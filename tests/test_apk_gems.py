@@ -577,6 +577,8 @@ def test_sync_client_repost_fallback_and_new_live_and_dm_apis():
                 return {"status_code": 0}
             if spec.path == "/tiktok/v1/upvote/delete":
                 return {"status_code": 0}
+            if spec.path == "/passport/web/account/info/":
+                return {"message": "success", "data": {"user_id_str": "42"}}
             if spec.path == "/api/notice/count/":
                 return {"status_code": 0, "notice_count": [{"group": 1, "count": 4}]}
             raise AssertionError(f"Unexpected spec: {spec.path}")

@@ -112,6 +112,8 @@ class User(_Base):
     region: OptStr = None
     is_under_age_18: CoercedBool = Field(False, alias="isUnderAge18")
     create_time: OptInt = Field(None, alias="createTime")
+    relation: OptInt = None
+    """How you relate to this account: 0 none, 1 following, 2 both follow, 3 requested, 4 blocked."""
     stats: UserStats | None = None
 
     @property

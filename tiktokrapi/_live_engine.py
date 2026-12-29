@@ -11,7 +11,7 @@ import asyncio
 import random
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Hashable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -79,6 +79,9 @@ class SocketMessage:
 class StreamState:
     """Everything one stream has to remember between connections."""
 
+    _lost: type[exceptions.NetworkError] = exceptions.LiveDisconnected
+    _what = "the LIVE"
+
     def __init__(
         self,
         *,
@@ -97,7 +100,7 @@ class StreamState:
         self._max_reconnects = max_reconnects
         self._stop = stop
         self._closed = closed
-        self._seen: OrderedDict[int, None] = OrderedDict()
+        self._seen: OrderedDict[Hashable, None] = OrderedDict()
         self._failures = 0
         self.connected(0)
 
@@ -116,11 +119,14 @@ class StreamState:
     # --- events ---
 
     def _is_new(self, event: LiveEvent) -> bool:
-        if not event.msg_id:
+        return self._first_time(event.msg_id)
+
+    def _first_time(self, key: Hashable) -> bool:
+        if not key:
             return True
-        if event.msg_id in self._seen:
+        if key in self._seen:
             return False
-        self._seen[event.msg_id] = None
+        self._seen[key] = None
         if len(self._seen) > _SEEN_LIMIT:
             self._seen.popitem(last=False)
         return True
@@ -170,12 +176,7 @@ class StreamState:
 
     def read(self, raw: bytes, flags: int) -> SocketMessage | None:
         """Decode one socket message. Heartbeat replies and unknown frames return None."""
-        if flags & CurlWsFlag.CLOSE:
-            raise ConnectionDropped("TikTok closed the connection")
-        now = time.monotonic()
-        self._heard_at = now
-        if now - self._connected_at >= _STABLE_AFTER:
-            self._failures = 0
+        self.heard(flags)
         try:
             frame = decode_push_frame(raw)
         except (ValueError, IndexError):
@@ -184,8 +185,17 @@ class StreamState:
         if batch is None:
             return None
         if batch.events:
-            self._active_at = now
+            self._active_at = time.monotonic()
         return SocketMessage(frame.log_id, batch)
+
+    def heard(self, flags: int) -> None:
+        """Note that something arrived, so the connection is alive; raise if it was a goodbye."""
+        if flags & CurlWsFlag.CLOSE:
+            raise ConnectionDropped("TikTok closed the connection")
+        now = time.monotonic()
+        self._heard_at = now
+        if now - self._connected_at >= _STABLE_AFTER:
+            self._failures = 0
 
     def polled(self, batch: WebcastFetchResult) -> None:
         """Note a successful poll, which stands in for a socket message."""
@@ -223,9 +233,8 @@ class StreamState:
         limit = self._max_reconnects
         if limit is not None and self._failures >= limit:
             tries = f" after {limit} {'try' if limit == 1 else 'tries'}" if limit else ""
-            raise exceptions.LiveDisconnected(
-                f"the connection to the LIVE was lost{tries}: {str(error) or type(error).__name__}"
-            ) from error
+            reason = str(error) or type(error).__name__
+            raise self._lost(f"the connection to {self._what} was lost{tries}: {reason}") from error
         delay = min(2.0 ** min(self._failures, 10), _MAX_DELAY) * random.uniform(0.8, 1.2)
         self._failures += 1
         return LiveReconnect(self._failures, delay, error)

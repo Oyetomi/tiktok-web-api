@@ -17,12 +17,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import config, exceptions
+from ._direct_engine import DirectEvent
 from .async_http import AsyncHttpClient
 from .auth.cdp import harvest_cdp_settings
 from .auth.ticketguard import TicketGuard
 from .endpoints import users as ep_users
 from .im_proto import IMResponse
-from .live import AsyncLiveListener
+from .live import AsyncDirectListener, AsyncLiveListener
 from .plugins import (
     FileSessionStore,
     ProxyPool,
@@ -1695,6 +1696,41 @@ class AsyncClient:
         return await self.services.direct.send(
             conversation_id, text, conversation_short_id=conversation_short_id, **kwargs
         )
+
+    async def direct_share(
+        self, conversation_id: str, post: str | Video, *, conversation_short_id: int, **kwargs: Any
+    ) -> IMResponse:
+        """Send a TikTok post (a link, an ID, or a `Video`) as a direct message."""
+        if self._sync_adapter is not None:
+            return await self._call_adapter(
+                "direct_share",
+                conversation_id,
+                post,
+                conversation_short_id=conversation_short_id,
+                **kwargs,
+            )
+        return await self.services.direct.share_post(
+            conversation_id,
+            post if isinstance(post, Video) else await self.video_info(post),
+            conversation_short_id=conversation_short_id,
+            **kwargs,
+        )
+
+    async def direct_send_photo(
+        self, conversation_id: str, photo: str | Path, **kwargs: Any
+    ) -> IMResponse:
+        """Send a picture (PNG, JPEG, or WebP) as a direct message."""
+        return await self._run_in_sync_bridge("direct_send_photo", conversation_id, photo, **kwargs)
+
+    def stream_direct_events(self, **kwargs: Any) -> AsyncIterator[DirectEvent]:
+        """Yield direct messages as they happen. Same options as `Client.stream_direct_events`."""
+        if self._sync_adapter is not None:
+            return self._iter_adapter("stream_direct_events", **kwargs)
+        return self.services.direct.stream_events(**kwargs)
+
+    def direct_listener(self, **options: Any) -> AsyncDirectListener:
+        """Handle direct messages with plain or `async` functions, then `await listener.run()`."""
+        return AsyncDirectListener(self, **options)
 
     async def direct_mark_read(
         self, conversation_id: str, *, conversation_short_id: int, **kwargs: Any

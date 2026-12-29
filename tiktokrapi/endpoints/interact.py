@@ -5,7 +5,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from .. import exceptions
-from ..types import ActionResult
+from ..types import ActionResult, User
 from . import RequestSpec
 
 
@@ -21,6 +21,26 @@ def check_action_response(data: dict[str, Any], *, action: str = "action") -> Ac
             raw=result.raw,
         )
     return result
+
+
+FOLLOW_CHECKS = (1.0, 2.0, 3.0)
+"""Seconds to wait before each look at whether a follow took effect."""
+
+
+def follow_took_effect(user: User, *, following: bool) -> bool | None:
+    """Whether the profile shows the change. None when TikTok does not say."""
+    if user.relation is None:
+        return None
+    return (user.relation in (1, 2, 3)) is following
+
+
+def follow_ignored(data: dict[str, Any], *, action: str) -> exceptions.ActionBlocked:
+    """TikTok answers OK to a follow it has silently dropped."""
+    return exceptions.ActionBlocked(
+        f"TikTok answered OK but ignored the {action}. Try it in the TikTok app instead.",
+        status_msg="ignored",
+        raw=data,
+    )
 
 
 def build_item_digg(video_id: str, *, digg_type: int) -> RequestSpec:

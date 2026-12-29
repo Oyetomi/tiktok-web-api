@@ -1,24 +1,69 @@
 """Synchronous and asynchronous Direct Messages (ByteDance IM protobuf) services."""
 from __future__ import annotations
 
+import asyncio
 import builtins
-from collections.abc import Callable
+import contextlib
+import inspect
+import secrets
+import time
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
+from contextlib import aclosing
 from typing import Any
 
 from .. import config, exceptions
+from .._direct_engine import HEARTBEAT, HEARTBEAT_MS, INBOXES, DirectEvent, DirectStreamState
+from .._live_engine import DROPS, RECV_ERRORS, LiveReconnect
 from ..async_http import AsyncHttpClient
 from ..endpoints import direct as ep_direct
+from ..endpoints import users as ep_users
 from ..http import HttpClient
 from ..im_proto import (
     CONV_TYPE_ONE_TO_ONE,
     INPUT_SCENE_UNKNOWN,
+    MSG_TYPE_PICTURE,
+    MSG_TYPE_POST,
     REACTION_TYPE_EMOJI,
     SORT_ACTIVE_TIME,
+    IMInboxPage,
     IMResponse,
+    MediaUploadConfig,
     decode_response_envelope,
+    encode_picture_content,
 )
 from ..settings import DeviceProfile
+from ..types import Video
 from ._common import async_exec_spec, exec_spec, resolve_device_platform, resolve_ua
+
+
+def _account_id(info: dict[str, Any]) -> int:
+    data = info.get("data") or {}
+    found = str(data.get("user_id_str") or data.get("user_id") or "")
+    if not found.isdigit():
+        raise exceptions.AuthError("Not logged in, or the session has expired")
+    return int(found)
+
+
+def _image_config(reply: IMResponse) -> MediaUploadConfig:
+    found = next((c for c in reply.media_uploads if c.kind == 1 and c.host), None)
+    if found is None:
+        raise exceptions.UploadError(
+            f"TikTok gave no place to store the picture: {reply.error_desc or reply.status_code}"
+        )
+    return found
+
+
+def _inbox_page(reply: IMResponse, inbox_type: int) -> IMInboxPage | None:
+    if reply.status_code:
+        raise exceptions.InvalidResponse(
+            f"inbox request failed: {reply.error_desc} (code {reply.status_code})"
+        )
+    return next((p for p in reply.inboxes if p.inbox_type == inbox_type), None)
+
+
+def _start_time(reply: IMResponse) -> int:
+    """TikTok's clock, so a wrong clock on this computer cannot skip messages."""
+    return reply.server_time_ms or int(time.time() * 1000)
 
 
 class DirectService:
@@ -38,6 +83,7 @@ class DirectService:
         self._get_device_id = get_device_id
         self._get_device = get_device
         self._get_ua = get_ua
+        self._own: tuple[str, int] | None = None
 
     def _im_host(self, im_host: str | None) -> str:
         if im_host:
@@ -219,7 +265,7 @@ class DirectService:
     def send(
         self,
         conversation_id: str,
-        text: str,
+        text: str = "",
         *,
         conversation_short_id: int,
         conversation_type: int = CONV_TYPE_ONE_TO_ONE,
@@ -227,6 +273,10 @@ class DirectService:
         ticket: str = "",
         client_message_id: str | None = None,
         im_host: str | None = None,
+        content: dict[str, Any] | None = None,
+        content_pb: bytes = b"",
+        scene: str = "",
+        check: bool = False,
     ) -> IMResponse:
         envelope = ep_direct.build_im_send_envelope(
             device_id=self._device_id(),
@@ -238,10 +288,16 @@ class DirectService:
             message_type=message_type,
             ticket=ticket,
             client_message_id=client_message_id,
+            content=content,
+            content_pb=content_pb,
+            scene=scene,
         )
-        return decode_response_envelope(
+        reply = decode_response_envelope(
             self.post_proto(ep_direct.IM_PATH_SEND, envelope, im_host=im_host)
         )
+        if check:
+            ep_direct.check_sent(reply)
+        return reply
 
     def mark_read(
         self,
@@ -368,7 +424,7 @@ class DirectService:
             value=value,
             remove=remove,
             reaction_type=reaction_type,
-            idempotent_id=idempotent_id,
+            idempotent_id=idempotent_id or str(self.own_id()),
             client_message_id=client_message_id,
             conversation_type=conversation_type,
             ticket=ticket,
@@ -405,6 +461,152 @@ class DirectService:
             self.post_proto(ep_direct.IM_PATH_INPUT_STATUS, envelope, im_host=im_host)
         )
 
+    def own_id(self) -> int:
+        """The numeric ID of the logged-in account, looked up once per login."""
+        session = str(self.http.cookies.get("sessionid") or self.http.cookies.get("sid_tt") or "")
+        if self._own is None or self._own[0] != session:
+            self._own = (session, _account_id(exec_spec(self.http, ep_users.build_account_info())))
+        return self._own[1]
+
+    def upload_config(self, *, im_host: str | None = None) -> MediaUploadConfig:
+        """Temporary permission to store one picture for a message."""
+        envelope = ep_direct.build_im_upload_config_envelope(
+            device_id=self._device_id(), device_platform=self._platform()
+        )
+        return _image_config(
+            decode_response_envelope(
+                self.post_proto(ep_direct.IM_PATH_UPLOAD_CONFIG, envelope, im_host=im_host)
+            )
+        )
+
+    def share_post(
+        self, conversation_id: str, video: Video, *, conversation_short_id: int, **options: Any
+    ) -> IMResponse:
+        return self.send(
+            conversation_id,
+            conversation_short_id=conversation_short_id,
+            message_type=MSG_TYPE_POST,
+            content=ep_direct.post_message_content(video),
+            **options,
+        )
+
+    def send_picture(
+        self,
+        conversation_id: str,
+        *,
+        conversation_short_id: int,
+        uri: str,
+        decrypt_key: str,
+        width: int,
+        height: int,
+        **options: Any,
+    ) -> IMResponse:
+        """Send a picture that was already stored with the settings from `upload_config`."""
+        return self.send(
+            conversation_id,
+            conversation_short_id=conversation_short_id,
+            message_type=MSG_TYPE_PICTURE,
+            content_pb=encode_picture_content(
+                uri=uri, decrypt_key=decrypt_key, width=width, height=height
+            ),
+            scene="private_image",
+            **options,
+        )
+
+    def stream_events(
+        self,
+        *,
+        include_own: bool = False,
+        max_events: int = 0,
+        duration_s: float = 0.0,
+        recv_timeout: float = 5.0,
+        max_reconnects: int | None = 10,
+        on_reconnect: Callable[[LiveReconnect], Any] | None = None,
+        stop: Callable[[], bool] | None = None,
+        im_host: str | None = None,
+    ) -> Iterator[DirectEvent]:
+        state = DirectStreamState(
+            own_id=self.own_id(),
+            max_events=max_events,
+            duration_s=duration_s,
+            max_reconnects=max_reconnects,
+            stop=stop,
+            closed=lambda: bool(getattr(self.http, "closed", False)),
+        )
+        first = self.inbox(
+            inbox_types=(0,), cursor=int(time.time() * 1_000_000), limit=1, im_host=im_host
+        )
+        _inbox_page(first, 0)
+        state.start_at(_start_time(first))
+        state.include_own = include_own
+        while not state.finished():
+            try:
+                yield from self._read_socket(state, recv_timeout, im_host)
+                continue
+            except DROPS as exc:
+                error = exc
+            if state.finished():
+                return
+            retry = state.next_try(error)
+            if on_reconnect is not None:
+                on_reconnect(retry)
+            for nap in state.naps(retry.delay):
+                time.sleep(nap)
+
+    def _ws_address(self, im_host: str | None) -> tuple[str, dict[str, Any]]:
+        device_id = self._device_id() or str(secrets.randbelow(9 * 10**18) + 10**18)
+        options = {
+            "headers": {
+                "User-Agent": resolve_ua(self.http, self._get_ua),
+                "Origin": config.API_BASE,
+            },
+            "timeout": config.DEFAULT_TIMEOUT,
+        }
+        return ep_direct.im_ws_url(device_id, im_host=self._im_host(im_host)), options
+
+    def _read_socket(
+        self, state: DirectStreamState, recv_timeout: float, im_host: str | None
+    ) -> Iterator[DirectEvent]:
+        """Yield events from one WebSocket until the stream finishes or the connection drops."""
+        url, options = self._ws_address(im_host)
+        ws = self.http.ws_connect(url, **options)
+        try:
+            state.connected(HEARTBEAT_MS)
+            ws.send_str(HEARTBEAT)
+            state.behind = True  # the socket is open, so asking now leaves no gap
+            while not state.finished():
+                if state.behind:
+                    yield from self._catch_up(state, im_host)
+                if state.heartbeat_due():
+                    ws.send_str(HEARTBEAT)
+                try:
+                    raw, flags = ws.recv(timeout=state.wait(recv_timeout))
+                except RECV_ERRORS as exc:
+                    state.check_timeout(exc)
+                else:
+                    yield from state.new([state.read_frame(bytes(raw), flags)])
+        finally:
+            with contextlib.suppress(Exception):
+                ws.close()
+
+    def _catch_up(self, state: DirectStreamState, im_host: str | None) -> Iterator[DirectEvent]:
+        """Yield the messages that arrived while nothing was listening."""
+        state.behind = False
+        for inbox_type in INBOXES:
+            done = False
+            while not done and not state.finished():
+                reply = self.inbox(
+                    inbox_types=(inbox_type,),
+                    cursor=state.positions[inbox_type],
+                    limit=50,
+                    im_host=im_host,
+                )
+                page = _inbox_page(reply, inbox_type)
+                if page is None:
+                    break
+                yield from state.new(state.read_inbox(page))
+                done = state.caught_up(page)
+
 
 class AsyncDirectService:
     """Native async Direct Messages (ByteDance IM protobuf + contact relations)."""
@@ -423,6 +625,7 @@ class AsyncDirectService:
         self._get_device_id = get_device_id
         self._get_device = get_device
         self._get_ua = get_ua
+        self._own: tuple[str, int] | None = None
 
     def _im_host(self, im_host: str | None) -> str:
         if im_host:
@@ -606,7 +809,7 @@ class AsyncDirectService:
     async def send(
         self,
         conversation_id: str,
-        text: str,
+        text: str = "",
         *,
         conversation_short_id: int,
         conversation_type: int = CONV_TYPE_ONE_TO_ONE,
@@ -614,6 +817,10 @@ class AsyncDirectService:
         ticket: str = "",
         client_message_id: str | None = None,
         im_host: str | None = None,
+        content: dict[str, Any] | None = None,
+        content_pb: bytes = b"",
+        scene: str = "",
+        check: bool = False,
     ) -> IMResponse:
         envelope = ep_direct.build_im_send_envelope(
             device_id=self._device_id(),
@@ -625,10 +832,16 @@ class AsyncDirectService:
             message_type=message_type,
             ticket=ticket,
             client_message_id=client_message_id,
+            content=content,
+            content_pb=content_pb,
+            scene=scene,
         )
-        return decode_response_envelope(
+        reply = decode_response_envelope(
             await self.post_proto(ep_direct.IM_PATH_SEND, envelope, im_host=im_host)
         )
+        if check:
+            ep_direct.check_sent(reply)
+        return reply
 
     async def mark_read(
         self,
@@ -755,7 +968,7 @@ class AsyncDirectService:
             value=value,
             remove=remove,
             reaction_type=reaction_type,
-            idempotent_id=idempotent_id,
+            idempotent_id=idempotent_id or str(await self.own_id()),
             client_message_id=client_message_id,
             conversation_type=conversation_type,
             ticket=ticket,
@@ -791,3 +1004,153 @@ class AsyncDirectService:
         return decode_response_envelope(
             await self.post_proto(ep_direct.IM_PATH_INPUT_STATUS, envelope, im_host=im_host)
         )
+
+    async def own_id(self) -> int:
+        """The numeric ID of the logged-in account, looked up once per login."""
+        session = str(self.http.cookies.get("sessionid") or self.http.cookies.get("sid_tt") or "")
+        if self._own is None or self._own[0] != session:
+            self._own = (session, _account_id(await async_exec_spec(self.http, ep_users.build_account_info())))
+        return self._own[1]
+
+    async def upload_config(self, *, im_host: str | None = None) -> MediaUploadConfig:
+        """Temporary permission to store one picture for a message."""
+        envelope = ep_direct.build_im_upload_config_envelope(
+            device_id=self._device_id(), device_platform=self._platform()
+        )
+        return _image_config(
+            decode_response_envelope(
+                await self.post_proto(ep_direct.IM_PATH_UPLOAD_CONFIG, envelope, im_host=im_host)
+            )
+        )
+
+    async def share_post(
+        self, conversation_id: str, video: Video, *, conversation_short_id: int, **options: Any
+    ) -> IMResponse:
+        return await self.send(
+            conversation_id,
+            conversation_short_id=conversation_short_id,
+            message_type=MSG_TYPE_POST,
+            content=ep_direct.post_message_content(video),
+            **options,
+        )
+
+    async def send_picture(
+        self,
+        conversation_id: str,
+        *,
+        conversation_short_id: int,
+        uri: str,
+        decrypt_key: str,
+        width: int,
+        height: int,
+        **options: Any,
+    ) -> IMResponse:
+        """Send a picture that was already stored with the settings from `upload_config`."""
+        return await self.send(
+            conversation_id,
+            conversation_short_id=conversation_short_id,
+            message_type=MSG_TYPE_PICTURE,
+            content_pb=encode_picture_content(
+                uri=uri, decrypt_key=decrypt_key, width=width, height=height
+            ),
+            scene="private_image",
+            **options,
+        )
+
+    async def stream_events(
+        self,
+        *,
+        include_own: bool = False,
+        max_events: int = 0,
+        duration_s: float = 0.0,
+        recv_timeout: float = 5.0,
+        max_reconnects: int | None = 10,
+        on_reconnect: Callable[[LiveReconnect], Any] | None = None,
+        stop: Callable[[], bool] | None = None,
+        im_host: str | None = None,
+    ) -> AsyncIterator[DirectEvent]:
+        state = DirectStreamState(
+            own_id=await self.own_id(),
+            max_events=max_events,
+            duration_s=duration_s,
+            max_reconnects=max_reconnects,
+            stop=stop,
+            closed=lambda: bool(getattr(self.http, "closed", False)),
+        )
+        first = await self.inbox(
+            inbox_types=(0,), cursor=int(time.time() * 1_000_000), limit=1, im_host=im_host
+        )
+        _inbox_page(first, 0)
+        state.start_at(_start_time(first))
+        state.include_own = include_own
+        while not state.finished():
+            try:
+                async with aclosing(self._read_socket(state, recv_timeout, im_host)) as events:
+                    async for event in events:
+                        yield event
+                continue
+            except DROPS as exc:
+                error = exc
+            if state.finished():
+                return
+            retry = state.next_try(error)
+            if on_reconnect is not None:
+                result = on_reconnect(retry)
+                if inspect.isawaitable(result):
+                    await result
+            for nap in state.naps(retry.delay):
+                await asyncio.sleep(nap)
+
+    def _ws_address(self, im_host: str | None) -> tuple[str, dict[str, Any]]:
+        device_id = self._device_id() or str(secrets.randbelow(9 * 10**18) + 10**18)
+        options = {
+            "headers": {
+                "User-Agent": resolve_ua(self.http, self._get_ua),
+                "Origin": config.API_BASE,
+            },
+            "timeout": config.DEFAULT_TIMEOUT,
+        }
+        return ep_direct.im_ws_url(device_id, im_host=self._im_host(im_host)), options
+
+    async def _read_socket(
+        self, state: DirectStreamState, recv_timeout: float, im_host: str | None
+    ) -> AsyncGenerator[DirectEvent, None]:
+        """Yield events from one WebSocket until the stream finishes or the connection drops."""
+        url, options = self._ws_address(im_host)
+        async with self.http.ws_connect(url, **options) as ws:
+            state.connected(HEARTBEAT_MS)
+            await ws.send_str(HEARTBEAT)
+            state.behind = True  # the socket is open, so asking now leaves no gap
+            while not state.finished():
+                if state.behind:
+                    async with aclosing(self._catch_up(state, im_host)) as missed:
+                        async for event in missed:
+                            yield event
+                if state.heartbeat_due():
+                    await ws.send_str(HEARTBEAT)
+                try:
+                    raw, flags = await ws.recv(timeout=state.wait(recv_timeout))
+                except RECV_ERRORS as exc:
+                    state.check_timeout(exc)
+                else:
+                    for event in state.new([state.read_frame(bytes(raw), flags)]):
+                        yield event
+
+    async def _catch_up(self, state: DirectStreamState, im_host: str | None) -> AsyncGenerator[DirectEvent, None]:
+        """Yield the messages that arrived while nothing was listening."""
+        state.behind = False
+        for inbox_type in INBOXES:
+            done = False
+            while not done and not state.finished():
+                reply = await self.inbox(
+                    inbox_types=(inbox_type,),
+                    cursor=state.positions[inbox_type],
+                    limit=50,
+                    im_host=im_host,
+                )
+                page = _inbox_page(reply, inbox_type)
+                if page is None:
+                    break
+                for event in state.new(state.read_inbox(page)):
+                    yield event
+                done = state.caught_up(page)

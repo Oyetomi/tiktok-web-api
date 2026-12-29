@@ -1,6 +1,8 @@
 """Synchronous and asynchronous interaction commit services (like, follow, favorite, repost, visibility, delete)."""
 from __future__ import annotations
 
+import asyncio
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -59,6 +61,18 @@ class InteractService:
             return u.id, u.sec_uid
         raise ValueError("Provide a username, or both user_id and sec_user_id")
 
+    def _confirm_follow(
+        self, data: dict[str, Any], username: str | None, sec_uid: str, *, following: bool
+    ) -> None:
+        """Look at the profile until it shows the change; raise if it never does."""
+        who = {"unique_id": username.strip().lstrip("@")} if username else {"sec_uid": sec_uid}
+        for wait in ep_interact.FOLLOW_CHECKS:
+            time.sleep(wait)
+            user = (self._get_user_detail or self.users.detail)(**who)
+            if ep_interact.follow_took_effect(user, following=following) is not False:
+                return
+        raise ep_interact.follow_ignored(data, action="follow" if following else "unfollow")
+
     def like(self, aweme_id: str, *, check: bool = False) -> dict[str, Any]:
         video_id = self._resolve_video(aweme_id)
         data = exec_spec(self.http, ep_interact.build_item_digg(video_id, digg_type=1))
@@ -89,6 +103,7 @@ class InteractService:
         )
         if check:
             ep_interact.check_action_response(data, action="follow")
+            self._confirm_follow(data, username, sec, following=True)
         return data
 
     def unfollow(
@@ -107,6 +122,7 @@ class InteractService:
         )
         if check:
             ep_interact.check_action_response(data, action="unfollow")
+            self._confirm_follow(data, username, sec, following=False)
         return data
 
     def favorite(
@@ -203,6 +219,18 @@ class AsyncInteractService:
             return u.id, u.sec_uid
         raise ValueError("Provide a username, or both user_id and sec_user_id")
 
+    async def _confirm_follow(
+        self, data: dict[str, Any], username: str | None, sec_uid: str, *, following: bool
+    ) -> None:
+        """Look at the profile until it shows the change; raise if it never does."""
+        who = {"unique_id": username.strip().lstrip("@")} if username else {"sec_uid": sec_uid}
+        for wait in ep_interact.FOLLOW_CHECKS:
+            await asyncio.sleep(wait)
+            user = await self.users.detail(**who)
+            if ep_interact.follow_took_effect(user, following=following) is not False:
+                return
+        raise ep_interact.follow_ignored(data, action="follow" if following else "unfollow")
+
     async def like(self, aweme_id: str, *, check: bool = False) -> dict[str, Any]:
         video_id = await self._resolve_video(aweme_id)
         data = await async_exec_spec(self.http, ep_interact.build_item_digg(video_id, digg_type=1))
@@ -233,6 +261,7 @@ class AsyncInteractService:
         )
         if check:
             ep_interact.check_action_response(data, action="follow")
+            await self._confirm_follow(data, username, sec, following=True)
         return data
 
     async def unfollow(
@@ -251,6 +280,7 @@ class AsyncInteractService:
         )
         if check:
             ep_interact.check_action_response(data, action="unfollow")
+            await self._confirm_follow(data, username, sec, following=False)
         return data
 
     async def favorite(

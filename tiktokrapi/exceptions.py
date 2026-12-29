@@ -45,6 +45,10 @@ class LiveDisconnected(NetworkError):
     """The connection to a LIVE stream was lost and could not be restored."""
 
 
+class MessagesDisconnected(NetworkError):
+    """The connection that delivers new direct messages was lost and could not be restored."""
+
+
 class NotFound(TikTokError):
     """Requested resource (user, video, comment) does not exist."""
 

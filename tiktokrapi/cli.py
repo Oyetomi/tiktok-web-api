@@ -13,13 +13,14 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import asdict
+from datetime import datetime
 from itertools import chain
 from pathlib import Path
 from typing import Any, NoReturn
 
 from curl_cffi import CurlError
 
-from . import Client, LiveReconnect, __version__, exceptions
+from . import Client, DirectEvent, LiveReconnect, __version__, exceptions
 from ._ui import (
     UI,
     Row,
@@ -97,7 +98,7 @@ COMMANDS: dict[str, list[tuple[str, str, str]]] = {
         ("follow", "<name>", "Follow or --undo unfollow a user"),
         ("block", "<name>", "Block or --undo unblock a user"),
         ("comment", "<link> <text>", "Post a comment (or --reply-to <cid>)"),
-        ("dm", "<action>", "Direct messages (list|info|create|read|send|recall|react|mark-read|typing)"),
+        ("dm", "<action>", "Direct messages (list|read|watch|send|share|photo|react|recall|mark-read|typing|create|info)"),
     ],
     "Your account": [
         ("login", "[method]", "Log in and save the session"),
@@ -287,8 +288,20 @@ def show_comments(ui: UI, comments: list[Comment], replies: dict[str, list[Comme
             print(f"  {ui.dim('│ ' + plural(hidden, 'more reply', 'more replies'))}")
 
 
+def _message_json(m: DirectMessage) -> dict[str, Any]:
+    data = asdict(m)
+    data.pop("content_pb")  # raw bytes, which JSON cannot hold
+    return {**data, "kind": m.kind, "text": m.text, "post_id": m.post_id}
+
+
 def _message_text(m: DirectMessage) -> str:
-    """Readable text, or "" for shared posts, stickers, and other structured messages."""
+    """Readable text, or "" for stickers and other structured messages."""
+    if m.unsent:
+        return "(unsent)"
+    if m.kind == "post" and m.post_id:
+        return f"Shared a post: https://www.tiktok.com/@/video/{m.post_id}"
+    if m.kind == "picture":
+        return "Sent a picture"
     text = clean(m.text)
     try:
         return "" if isinstance(json.loads(m.content), dict) and text == clean(m.content) else text
@@ -340,6 +353,10 @@ def show_conversations(ui: UI, chats: list[ConversationInfo]) -> None:
     ui.table("Conversations", str(len(chats)), [("Unread", 1)], rows)
 
 
+def _reactions(reactions: dict[str, list[int]]) -> str:
+    return "  ".join(f"{clean(e)} {len(who)}" if len(who) > 1 else clean(e) for e, who in reactions.items())
+
+
 def show_messages(ui: UI, messages: list[DirectMessage]) -> None:
     ui.heading("Messages", str(len(messages)))
     if not messages:
@@ -348,6 +365,8 @@ def show_messages(ui: UI, messages: list[DirectMessage]) -> None:
         print(f"  {ui.accent(str(m.sender))}  {ui.dim(f'{age(m.create_time)} · message {m.server_message_id}')}")
         for line in wrap(_message_text(m), ui.reading_width - 4) or [ui.dim("Not a text message")]:
             print(f"    {line}")
+        if m.reactions:
+            print(f"    {_reactions(m.reactions)}")
 
 
 def show_saved(ui: UI, name: str, facts: str, details: list[str], caption: str = "") -> None:
@@ -613,10 +632,12 @@ def cmd_inbox(args: argparse.Namespace, ui: UI) -> None:
             except exceptions.TikTokError:
                 pass  # only used to label your own messages
     messages = sorted((m for page in resp.inboxes for m in page.messages), key=lambda m: m.create_time, reverse=True)
+    if not args.as_json:
+        messages = [m for m in messages if m.visible]
     messages = messages[: args.limit] if args.limit > 0 else messages
     if args.as_json:
         _json({"status_code": resp.status_code, "error_desc": resp.error_desc, "inboxes": len(resp.inboxes),
-               "messages": [{**asdict(m), "text": m.text} for m in messages]})
+               "messages": [_message_json(m) for m in messages]})
         return
     ui.heading("Inbox", plural(len(messages), "message"))
     if messages:
@@ -1338,7 +1359,7 @@ def cmd_follow(args: argparse.Namespace, ui: UI) -> None:
     with ui.status(f"{'Unfollowing' if args.undo else 'Following'} @{name}…"), _open_client(args) as cl:
         if not cl.http.is_logged_in:
             raise exceptions.AuthError("Not logged in")
-        data = cl.unfollow(name) if args.undo else cl.follow(name)
+        data = cl.unfollow(name, check=True) if args.undo else cl.follow(name, check=True)
     _finish_action(ui, f"{'Unfollowed' if args.undo else 'Followed'} @{name}", data, as_json=args.as_json)
 
 
@@ -1431,13 +1452,58 @@ def _maybe_dict(value: Any) -> dict[str, Any] | None:
     return asdict(value) if value else None
 
 
+def _direct_event_json(ev: DirectEvent) -> dict[str, Any]:
+    data = asdict(ev)
+    data.pop("key")
+    data["message"] = _message_json(ev.message) if ev.message is not None else None
+    return data
+
+
+def _direct_event_line(ui: UI, ev: DirectEvent) -> str:
+    who = "You" if ev.from_me else f"User {ev.sender}"
+    if ev.kind == "typing":
+        return ui.dim(f"{who} is typing…")
+    if ev.kind == "unsent":
+        return ui.dim(f"{who} unsent a message")
+    if ev.kind == "reaction":
+        now = _reactions(ev.reactions)
+        return f"{who} {'reacted' if now else 'removed a reaction'}{f'  {now}' if now else ''}"
+    words = _message_text(ev.message) if ev.message else ""
+    note = f"  {ui.dim('message request')}" if ev.is_request else ""
+    return f"{ui.accent(who)}  {words or ui.dim('Not a text message')}{note}"
+
+
+def _watch_messages(args: argparse.Namespace, ui: UI) -> None:
+    def reconnecting(retry: LiveReconnect) -> None:
+        print(f"Connection lost. Reconnecting (try {retry.attempt})…", file=sys.stderr, flush=True)
+
+    with _open_client(args) as cl:
+        if not cl.http.is_logged_in:
+            raise exceptions.AuthError("Not logged in")
+        if not args.as_json:
+            ui.heading("New messages", "" if args.count or args.seconds else "Ctrl-C to stop")
+        for ev in cl.stream_direct_events(
+            include_own=args.own, max_events=max(0, args.count), duration_s=args.seconds,
+            on_reconnect=reconnecting,
+        ):
+            if args.as_json:
+                print(json.dumps(_direct_event_json(ev), ensure_ascii=False), flush=True)
+            else:
+                stamp = f"{datetime.now():%H:%M}"
+                print(f"  {ui.dim(stamp)}  {_direct_event_line(ui, ev)}", flush=True)
+
+
 def cmd_dm(args: argparse.Namespace, ui: UI) -> None:
     action, as_json = args.dm_action, args.as_json
     if not action:
         raise CLIError(
-            "Choose a DM action: list, info, create, read, send, recall, react, mark-read, or typing.",
+            "Choose a DM action: list, read, watch, send, share, photo, react, recall, mark-read, "
+            "typing, create, or info.",
             "See: tiktokrapi dm --help",
         )
+    if action == "watch":
+        _watch_messages(args, ui)
+        return
     with ui.status("Contacting TikTok…"), _open_client(args) as cl:
         if not cl.http.is_logged_in:
             raise exceptions.AuthError("Not logged in")
@@ -1455,6 +1521,12 @@ def cmd_dm(args: argparse.Namespace, ui: UI) -> None:
                 resp = cl.direct_messages(chat, conversation_short_id=short_id, limit=args.limit)
             elif action == "send":
                 resp = cl.direct_send(chat, args.text, conversation_short_id=short_id)
+            elif action == "share":
+                resp = cl.direct_share(chat, args.post, conversation_short_id=short_id)
+            elif action == "photo":
+                if not Path(args.photo).expanduser().is_file():
+                    raise CLIError(f"No such file: {args.photo}")
+                resp = cl.direct_send_photo(chat, args.photo, conversation_short_id=short_id)
             elif action == "recall":
                 resp = cl.direct_recall_message(
                     chat, conversation_short_id=short_id, server_message_id=args.msg_id
@@ -1479,9 +1551,9 @@ def cmd_dm(args: argparse.Namespace, ui: UI) -> None:
         found = messages.messages if messages else []
         _finish_dm(ui, resp, "", as_json=as_json, log_id=resp.log_id,
                    has_more=messages.has_more if messages else False,
-                   next_cursor=messages.next_cursor if messages else 0, messages=[asdict(m) for m in found])
+                   next_cursor=messages.next_cursor if messages else 0, messages=[_message_json(m) for m in found])
         if not as_json:
-            show_messages(ui, found)
+            show_messages(ui, [m for m in found if m.visible])
     elif action == "info":
         info = resp.conversation_info
         _finish_dm(ui, resp, "", as_json=as_json, conversation=_maybe_dict(info))
@@ -1493,10 +1565,15 @@ def cmd_dm(args: argparse.Namespace, ui: UI) -> None:
         _finish_dm(ui, resp, done, as_json=as_json, result=_maybe_dict(resp.create_conversation))
         if not created and not as_json:
             raise CLIError("TikTok did not return a conversation.")
-    elif action == "send":
+    elif action in ("send", "share", "photo"):
         sent = resp.send_result
+        refused = resp.status_code == 0 and (sent is None or sent.refused)
         suffix = f"  {ui.dim(f'message {sent.server_message_id}')}" if sent and sent.server_message_id else ""
-        _finish_dm(ui, resp, f"Sent{suffix}", as_json=as_json, log_id=resp.log_id, send_result=_maybe_dict(sent))
+        _finish_dm(ui, resp, "" if refused else f"Sent{suffix}", as_json=as_json, log_id=resp.log_id,
+                   send_result=_maybe_dict(sent))
+        if refused:
+            why = clean(sent.refusal) if sent else "it did not confirm the message."
+            raise CLIError(f"TikTok did not deliver this message: {why}")
     elif action == "recall":
         _finish_dm(ui, resp, "Message unsent", as_json=as_json, recall_result=_maybe_dict(resp.recall_result))
     elif action == "react":
@@ -1961,6 +2038,27 @@ def _build_parser() -> argparse.ArgumentParser:
     dm_send.add_argument("--short-id", type=int, required=True, help="its short ID, shown by: tiktokrapi dm list")
     dm_send.add_argument("--json", action="store_true", dest="as_json", help="print the raw data as JSON")
     add_shared(dm_send)
+
+    dm_share = dm_sub.add_parser("share", description="Send a TikTok post as a direct message.")
+    dm_share.add_argument("conversation_id", help="conversation ID, shown by: tiktokrapi dm list")
+    dm_share.add_argument("post", help="link or ID of the post")
+    dm_share.add_argument("--short-id", type=int, required=True, help="its short ID, shown by: tiktokrapi dm list")
+    dm_share.add_argument("--json", action="store_true", dest="as_json", help="print the raw data as JSON")
+    add_shared(dm_share)
+
+    dm_photo = dm_sub.add_parser("photo", description="Send a picture as a direct message.")
+    dm_photo.add_argument("conversation_id", help="conversation ID, shown by: tiktokrapi dm list")
+    dm_photo.add_argument("photo", help="PNG, JPEG, or WebP file")
+    dm_photo.add_argument("--short-id", type=int, required=True, help="its short ID, shown by: tiktokrapi dm list")
+    dm_photo.add_argument("--json", action="store_true", dest="as_json", help="print the raw data as JSON")
+    add_shared(dm_photo)
+
+    dm_watch = dm_sub.add_parser("watch", description="Show new messages as they arrive.")
+    dm_watch.add_argument("--count", type=int, default=0, help="stop after this many events (default: keep going)")
+    dm_watch.add_argument("--seconds", type=float, default=0.0, help="stop after this long (default: keep going)")
+    dm_watch.add_argument("--own", action="store_true", help="also show what you send yourself")
+    dm_watch.add_argument("--json", action="store_true", dest="as_json", help="print one JSON object per line")
+    add_shared(dm_watch)
 
     dm_read = dm_sub.add_parser("read", description="Read the messages in a conversation.")
     dm_read.add_argument("conversation_id", help="conversation ID, shown by: tiktokrapi dm list")
