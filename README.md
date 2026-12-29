@@ -221,6 +221,34 @@ for video in cl.iter_hashtag_videos("#fyp", amount=50):
     print(video.url)
 ```
 
+### Browse Explore and playlists
+
+```python
+for category in cl.explore_categories():
+    print(category.type, category.name)
+
+videos, has_more = cl.explore("Comedy", count=16)
+
+for playlist in cl.iter_user_playlists("@zachking"):
+    print(playlist.id, playlist.name, playlist.video_count)
+    for video in cl.iter_playlist_videos(playlist.id, amount=5):
+        print("  ", video.url)
+```
+
+### Follow a LIVE stream
+
+```python
+room = cl.live_user_room("gbnews")
+
+if room.is_live:
+    print(room.title, room.viewer_count, room.hls_url)
+    for event in cl.stream_live_events(room.room_id, duration_s=60):
+        if event.chat and event.chat.user:
+            print(event.chat.user.username, event.chat.content)
+```
+
+Each event also has `gift`, `like`, `member` (someone joined), and `room_user_seq` (viewer count); the ones that do not apply are `None`. Set `max_events` or `duration_s` to stop early.
+
 ### Read comments and replies
 
 ```python
@@ -236,27 +264,26 @@ for comment in cl.iter_comments(video.id, amount=50):
 
 ```python
 cl.like(video.id)
-cl.follow(user_id=video.author.id, sec_user_id=video.author.sec_uid)
+cl.follow("@khaby.lame")
 
-result = cl.comment(video.id, "Great video!")
-if result.get("status_code") != 0:
-    print("TikTok rejected the comment:", result)
+cl.comment(video.id, "Great video!", check=True)
 ```
 
-Action methods return TikTok's raw JSON. A rejected action usually does not raise, so check that `status_code` is `0`.
+Action methods return TikTok's raw JSON. By default a rejected action does not raise, so either check that `status_code` is `0` or pass `check=True` to raise `ActionBlocked`.
 
 ### Upload a video (*login*)
 
 ```python
 cl.upload(
     "clip.mp4",
-    caption="Posted from Python",
+    caption="Posted from Python #coding",
+    auto_tags=True,        # link the #hashtags and @mentions in the caption
     visibility=2,          # 0 = public, 1 = friends, 2 = private
     allow_duet=False,
 )
 ```
 
-To schedule a post, set `schedule_time` to a delay in seconds, from 900 (15 minutes) to 864000 (10 days). Scheduled posts cannot be private. Captions are limited to 2,200 characters. Pass `text_extra` to describe hashtags and mentions.
+To schedule a post, set `schedule_time` to a delay in seconds, from 900 (15 minutes) to 864000 (10 days). Scheduled posts cannot be private. Captions are limited to 2,200 characters. To describe hashtags and mentions yourself, pass `text_extra` instead of `auto_tags`.
 
 ### Read and send direct messages (*login*)
 
@@ -288,7 +315,8 @@ tiktokrapi search "street food" --count 20  # find videos (--users, --live, or -
 tiktokrapi hashtag streetfood               # videos for a hashtag
 tiktokrapi fyp                              # the For You feed
 tiktokrapi explore --category Comedy        # Explore feed (--categories lists all 21)
-tiktokrapi live --search gaming             # search active LIVE streams (or pass @username / room_id)
+tiktokrapi live @gbnews                     # LIVE status and stream link (--search finds streams)
+tiktokrapi live --watch @gbnews             # chat, gifts, and likes as they happen, until Ctrl-C
 tiktokrapi playlist @zachking               # list a user's playlists (or pass a playlist ID for videos)
 tiktokrapi followers khaby.lame --count 20  # also: following, liked, reposts, saved, following-feed, related
 
@@ -304,6 +332,7 @@ tiktokrapi like <link>                      # --undo to unlike (also: favorite, 
 tiktokrapi comment <link> "Nice!"           # --reply-to <cid> for replies
 tiktokrapi upload clip.mp4 --caption "Hi #fyp" --auto-tags --visibility private
 tiktokrapi visibility <link> friends        # public | friends | private (also: delete <link>)
+tiktokrapi dm list                          # conversations and their IDs
 tiktokrapi dm send <conv_id> "Hi" --short-id 12345
 
 # Your account
@@ -329,9 +358,9 @@ These options work with every command, before or after its name:
 
 ### Using it in scripts
 
-* `user`, `video`, `comments`, `search`, `hashtag`, `fyp`, `me`, and `inbox` accept `--json`.
+* Every command accepts `--json` except `download`, `photo`, `transcript`, and `login`. `live --watch --json` prints one event per line.
 * When output is piped, colors are off, links are never shortened, and `download`, `photo`, and `music` print only the saved paths.
-* Progress and errors go to stderr. Failed commands exit with a non-zero status.
+* Progress and errors go to stderr. Failed commands exit with a non-zero status. That includes an action TikTok rejects and a batch download in which any video fails.
 
 ```bash
 open "$(tiktokrapi download <link>)"
@@ -355,7 +384,9 @@ Unless noted, list methods return `(items, next_cursor, has_more)`. Pass `next_c
 | `me()` | Your own profile as a `User` |
 | `account_info()` | Raw account details |
 | `account_settings()` | Raw account settings |
+| `is_session_valid()` | Whether TikTok still accepts the session |
 | `notifications()` | Raw notifications |
+| `notification_counts()` | Raw unread counts per group |
 | `dump_settings(path)` / `load_settings(path)` | Save or load the full client state |
 | `get_settings()` / `set_settings(settings)` | The same, as a dictionary |
 | `dump_session(path)` / `load_session(path)` | Save or load cookies only |
@@ -376,12 +407,16 @@ Methods that take `sec_uid` also accept `@username`, except for `user_detail()`,
 | `user_id_from_username(username)` | Numeric user ID |
 | `user_sec_uid(username)` | `sec_uid`, cached per client |
 | `user_posts(sec_uid)` / `iter_user_posts(sec_uid)` | Posted videos |
-| `user_reposts(sec_uid)` | Reposted videos |
-| `user_liked(sec_uid)` | Liked videos, if public or your own |
-| `user_saved()` | Your saved videos |
+| `user_reposts(sec_uid)` / `iter_user_reposts(sec_uid)` | Reposted videos |
+| `user_upvotes(user_id_or_username)` | Reposted videos from a second endpoint, which `user_reposts()` falls back to |
+| `user_liked(sec_uid)` / `iter_user_liked(sec_uid)` | Liked videos, if public or your own |
+| `user_saved()` / `iter_user_saved()` | Your saved videos (*login*) |
+| `user_playlists_typed(sec_uid)` / `iter_user_playlists(sec_uid)` | Playlists as `Playlist` models |
 | `user_playlists(sec_uid)` | Raw playlist data |
+| `playlist_videos(playlist_id)` / `iter_playlist_videos(playlist_id)` | Videos in a playlist |
 | `user_stories(user_id_or_username)` | Raw active stories |
 | `user_followers(sec_uid)` / `user_following(sec_uid)` | Returns `(users, min_cursor, max_cursor, has_more)` |
+| `iter_user_followers(sec_uid)` / `iter_user_following(sec_uid)` | The same accounts, one at a time |
 
 </details>
 
@@ -401,6 +436,9 @@ Methods that take `sec_uid` also accept `@username`, except for `user_detail()`,
 | `following_feed()` | Following feed, as a list of videos (*login*) |
 | `related(video_id)` | Related videos, as a list |
 | `preload()` | Preloaded feed items, as a list |
+| `explore_categories()` | Explore categories as `ExploreCategory` models |
+| `explore(category)` | Explore videos by category name or number; returns `(videos, has_more)` |
+| `video_reposters(video_id)` / `iter_video_reposters(video_id)` | Accounts that reposted a video |
 
 </details>
 
@@ -410,8 +448,10 @@ Methods that take `sec_uid` also accept `@username`, except for `user_detail()`,
 | Method | Description |
 |---|---|
 | `search_videos(keyword)` / `iter_search_videos(keyword)` | Video search |
-| `search_users_typed(keyword)` | User search |
+| `search_users_typed(keyword)` / `iter_search_users(keyword)` | User search |
+| `search_suggest(keyword)` | Autocomplete suggestions, as a list |
 | `search(keyword)` / `search_users(keyword)` | Raw JSON results |
+| `hashtag_info(name)` | Hashtag and its totals as a `HashtagDetail` |
 | `hashtag_detail(name)` | Raw hashtag data |
 | `hashtag_videos(name_or_id)` / `iter_hashtag_videos(name_or_id)` | Videos for a hashtag |
 | `music_info(music_id)` | Sound metadata as a `Music` |
@@ -422,15 +462,37 @@ Methods that take `sec_uid` also accept `@username`, except for `user_detail()`,
 </details>
 
 <details>
+<summary><b>LIVE</b></summary>
+
+| Method | Description |
+|---|---|
+| `live_user_room(username)` | A user's current or last room as a `LiveRoom` |
+| `is_user_live(username)` | Whether a user is LIVE now |
+| `live_room_info(room_id)` | Room details, including HLS and FLV stream URLs |
+| `live_rooms_info(room_ids)` | The same for several rooms, as a dictionary keyed by room ID |
+| `live_check_alive(room_ids)` | Whether each room is LIVE, as a dictionary |
+| `live_gift_list(room_id)` | Gifts available in a room |
+| `search_live(keyword)` / `iter_search_live(keyword)` | Search active streams |
+| `stream_live_events(room_id_or_username)` | Real-time events over WebSocket |
+| `iter_live_events(room_id)` | The same events by polling; stops after `max_polls` (default 10) |
+| `live_poll_messages(room_id)` | A single poll, as a `WebcastFetchResult` |
+| `live_send_chat(room_id, text)` | Post in the LIVE chat (*login*) |
+
+</details>
+
+<details>
 <summary><b>Interactions and comments</b></summary>
+
+These methods need a login, except for reading comments and replies. The ones that change something accept `check=True`, which raises `ActionBlocked` if TikTok rejects the action.
 
 | Method | Description |
 |---|---|
 | `like(video_id)` / `unlike(video_id)` | Like or unlike a video |
 | `favorite(video_id, sec_uid=...)` / `unfavorite(video_id, sec_uid=...)` | Save or unsave a video |
-| `follow(user_id=..., sec_user_id=...)` / `unfollow(user_id=..., sec_user_id=...)` | Follow or unfollow a user |
+| `follow(username)` / `unfollow(username)` | Follow or unfollow a user; `user_id` and `sec_user_id` also work |
+| `repost(video_id)` / `unrepost(video_id)` | Repost a video or remove the repost |
 | `comments(video_id)` / `iter_comments(video_id)` | Comments on a video |
-| `comment_replies(video_id, comment_id)` | Replies to a comment |
+| `comment_replies(video_id, comment_id)` / `iter_comment_replies(video_id, comment_id)` | Replies to a comment |
 | `comment(video_id, text)` | Post a comment |
 | `comment_reply(video_id, comment_id, text)` | Reply to a comment |
 | `comment_delete(cid=..., aweme_id=...)` | Delete a comment |
@@ -449,8 +511,17 @@ Methods that take `sec_uid` also accept `@username`, except for `user_detail()`,
 | `visibility(video_id, visibility=...)` | Change who can see a video |
 | `delete_video(video_id)` | Delete one of your videos |
 | `direct_inbox()` | Decoded inbox |
+| `direct_conversations()` | List of conversations |
+| `direct_conversation_info(conversation_id, conversation_short_id=...)` | Details of a conversation |
+| `direct_create_conversation(user_ids)` | Open or create a conversation |
 | `direct_messages(conversation_id, conversation_short_id=...)` | Messages in a conversation |
 | `direct_send(conversation_id, text, conversation_short_id=...)` | Send a text message |
+| `direct_react(conversation_id, conversation_short_id=..., server_message_id=..., key=...)` | Add an emoji reaction; `remove=True` takes it off |
+| `direct_recall_message(conversation_id, conversation_short_id=..., server_message_id=...)` | Unsend a message for everyone |
+| `direct_delete_message(conversation_id, conversation_short_id=..., message_id=...)` | Delete a message for yourself |
+| `direct_delete_conversation(conversation_id, conversation_short_id=...)` | Delete a conversation for yourself |
+| `direct_mark_read(conversation_id, conversation_short_id=...)` | Mark a conversation as read |
+| `direct_typing(conversation_id, conversation_short_id=...)` | Show or clear the typing indicator |
 | `direct_relations()` | Raw contact suggestions |
 | `direct_inbox_raw(protobuf_body)` | Send a raw protobuf inbox request |
 
@@ -481,10 +552,13 @@ except TikTokError as e:
 |---|---|
 | `AuthError` | The session is missing, expired, or refused (HTTP 401/403) |
 | `RateLimited` | TikTok returned HTTP 429 and any retries ran out |
+| `NetworkError` | The connection or proxy failed, or TikTok returned a server error, and any retries ran out |
+| `ActionBlocked` | TikTok rejected an action called with `check=True` |
+| `PrivateAccount` | The account or video is private |
 | `SignatureError` | The response was still empty after a token refresh and retry |
 | `NotFound` | The user, video, sound, or hashtag does not exist, or a video has no subtitles |
 | `InvalidResponse` | The response was malformed or missing expected data |
-| `CaptchaRequired` | TikTok asked for a CAPTCHA during login |
+| `CaptchaRequired` | TikTok asked for a CAPTCHA, during login or on a request |
 | `LoginError` | Login failed; see the subclasses `WrongCredentials`, `LoginRateLimited`, `AccountLocked`, and `OTPError` |
 | `UploadError` | An upload step failed or an option was invalid |
 | `SignerError` | Node.js or the signer files are missing, or the signer crashed |
@@ -513,12 +587,33 @@ from tiktokrapi import Client, ProxyPool
 
 cl = Client(
     proxy_pool=ProxyPool(["http://proxy1:8080", "http://proxy2:8080"]),
-    max_retries=3,       # retries after HTTP 429; default 0
+    max_retries=3,       # retries after HTTP 429, HTTP 5xx, or a failed connection; default 0
     backoff_base=1.0,    # waits 1s, 2s, 4s
 )
 ```
 
-By default the pool moves to the next proxy when a request is rate-limited and retried, or when TikTok rejects a token. Use `strategy="round_robin"` to switch on every request. Connection failures raise an error and do not switch proxies.
+By default the pool moves to the next proxy whenever a request is retried, or when TikTok rejects a token. With `max_retries=0`, a dead proxy raises `NetworkError` and stays selected. Use `strategy="round_robin"` to switch on every request, and add `sticky_when_authenticated=True` to stay on one proxy while logged in.
+
+Actions such as commenting, liking, messaging, and publishing a video are retried only when TikTok cannot have carried them out: after HTTP 429, or when no connection was made. If the connection drops later than that, the action raises `NetworkError` instead of risking a duplicate, so check whether it went through before you try again.
+
+To decide for yourself what to do about an error, pass `handle_exception`. Return `True` to try the request again, at most twice. This also repeats actions, so check `ctx.method` if you return `True` for a `NetworkError`:
+
+```python
+import time
+
+from tiktokrapi import Client
+from tiktokrapi.exceptions import RateLimited
+
+
+def recover(ctx, exc):
+    if isinstance(exc, RateLimited):
+        time.sleep(60)
+        return True
+    return False
+
+
+cl = Client(handle_exception=recover)
+```
 
 ### Session stores
 
@@ -531,6 +626,19 @@ cl = Client(store=FileSessionStore("settings.json"))
 ```
 
 To use Redis, a database, or anything else, pass an object with `load()`, which returns `ClientSettings` or `None`, and `save(settings)`.
+
+### Remote signer
+
+`HttpSigner` gets signatures from your own HTTP service instead of the local Node.js process:
+
+```python
+from tiktokrapi import Client, DeviceProfile, HttpSigner
+
+device = DeviceProfile.desktop_mac()
+cl = Client(device=device, signer=HttpSigner("https://signer.example.com/sign", ua=device.ua))
+```
+
+The service receives a JSON `POST` with `url`, `ua`, `body`, `counters`, and `ubcode`, and must answer with `{"signedUrl": "..."}`. It sees the full request, including your `msToken`, so only use one you trust.
 
 ## Async Client
 
@@ -551,6 +659,8 @@ async def main():
 
 asyncio.run(main())
 ```
+
+It has the same methods as `Client`, except for `start_qr_login`, `dump_session`, and `load_session`. Await normal methods and use `async for` with `iter_*` and `stream_live_events()`.
 
 ## Plugins
 
@@ -574,7 +684,19 @@ class Timing(Plugin):
 cl = Client(plugins=[Timing()])
 ```
 
-The available hooks are `on_attach`, `on_detach`, `before_request`, `after_response`, and `on_error`. Request hooks run once per attempt, so a retried call triggers them again. Use `cl.use(plugin)` and `cl.detach(plugin)` to add or remove plugins later. Hooks cover signed API calls, not file downloads or direct messages.
+The available hooks are `on_attach`, `on_detach`, `before_request`, `after_response`, `on_error`, and `handle_exception`. Request hooks run once per attempt, so a retried call triggers them again. Use `cl.use(plugin)` and `cl.detach(plugin)` to add or remove plugins later. Hooks cover signed API calls, not file downloads, direct messages, or LIVE rooms and events.
+
+Two plugins are built in:
+
+```python
+from tiktokrapi import Client, DebugRecorderPlugin, RateLimiterPlugin
+
+recorder = DebugRecorderPlugin(max_entries=50)
+cl = Client(plugins=[RateLimiterPlugin(30, burst=5), recorder])   # at most 30 requests a minute
+
+cl.user_detail(unique_id="khaby.lame")
+print(recorder.last.path, recorder.last.status_code, recorder.last.elapsed_ms)
+```
 
 ## How It Works
 
