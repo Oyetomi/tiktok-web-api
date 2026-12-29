@@ -114,9 +114,9 @@ tiktokrapi/
 Verified live against TikTok:
 - **Login & Session:** `login_qr` (pure HTTP `new -> scanned -> confirmed`, 22 cookies, `sessionid=True`), `dump_settings` / `from_settings`, `account_info`, `account_settings`, `notifications`, `/passport/web/region/` (`tt-ticket-guard-result: 0`), and pure-HTTP `/passport/web/user/login/` gateway acceptance.
 - **Reads (20):** `user_detail`, `user_posts`, `user_reposts`, `user_liked`, `user_playlists`, `user_followers`, `user_following`, `fyp`, `related`, `video_info` (ID or URL), `video_download` (MP4 `ftyp` verified), `comments`, `comment_replies`, `hashtag_detail`, `hashtag_videos`, `music_detail`, `music_videos`, `search`, `search_users`.
-- **Writes:** `like`, `unlike`, `favorite`, `unfavorite` (`status_code=0`).
+- **Writes & Upload:** `like`, `unlike`, `follow`, `unfollow`, `favorite`, `unfavorite`, `comment`, `comment_like`, `comment_unlike`, `comment_delete`, `upload` (full 7-step TOS AWS-SigV4 + TikTok Studio publish), and `delete_video` — all `status_code=0`.
 - **Direct Messages (Protobuf IM):** `direct_inbox` (`im-api-sg.tiktok.com/v1/message/get_by_user_combo`, `cmd=204`, `status=0`, `error_desc='OK'`, 2 inboxes decoded).
-- **Implemented, not yet live-exercised on a live write:** `direct_send`, `direct_messages`, `comment` publish/delete, `upload` (7-step TOS pipeline), `login_email_code`.
+- **Implemented, not yet live-exercised on a live conversation/code:** `direct_send`, `direct_messages`, `visibility`, `login_email_code`.
 
 ## Run tests & lint
 

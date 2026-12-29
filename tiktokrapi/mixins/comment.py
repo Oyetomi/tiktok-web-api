@@ -69,6 +69,6 @@ class CommentMixin:
         return self.http.request(
             "/api/comment/digg/",
             method="POST",
-            params={"cid": cid, "aweme_id": aweme_id, "digg_type": 0},
+            params={"cid": cid, "aweme_id": aweme_id, "digg_type": 2},
             from_page="fyp",
         )

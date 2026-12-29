@@ -111,7 +111,7 @@ class UploadMixin:
             raise UploadError("caption max 2200 chars")
         if schedule_time and (schedule_time > 864_000 or schedule_time < 900):
             raise UploadError("schedule_time must be 900-864000 (15min-10days)")
-        if schedule_time and visibility == 1:
+        if schedule_time and visibility == 2:
             raise UploadError("scheduled posts cannot be private")
 
         # Step 0: warm up via tiktokstudio/upload — mints upload-scope msToken
