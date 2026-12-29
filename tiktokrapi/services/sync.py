@@ -11,6 +11,7 @@ from .account import AccountService
 from .analytics import AnalyticsService
 from .comments import CommentService
 from .direct import DirectService
+from .effects import EffectService
 from .feeds import FeedService
 from .hashtags import HashtagService
 from .interact import InteractService
@@ -24,6 +25,7 @@ __all__ = [
     "AnalyticsService",
     "CommentService",
     "DirectService",
+    "EffectService",
     "FeedService",
     "HashtagService",
     "InteractService",
@@ -46,6 +48,7 @@ class ServiceRegistry:
     search: SearchService
     hashtags: HashtagService
     music: MusicService
+    effects: EffectService
     direct: DirectService
     live: LiveService
     analytics: AnalyticsService
@@ -105,6 +108,7 @@ class ServiceRegistry:
             search=search,
             hashtags=hashtags,
             music=music,
+            effects=EffectService(http, get_ua=get_ua),
             direct=direct,
             live=live,
             analytics=AnalyticsService(http, resolve_video_id=vid_resolver),

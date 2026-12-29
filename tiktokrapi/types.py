@@ -6,8 +6,10 @@ strings/lists) degrades cleanly instead of raising `ValidationError`.
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from typing import Annotated, Any, Generic, TypeVar
+from urllib.parse import quote
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
@@ -183,6 +185,24 @@ class HashtagDetail(_Base):
     stats: HashtagStats = Field(default_factory=lambda: HashtagStats.model_validate({}))
 
 
+class Effect(_Base):
+    """A filter or effect. On a `Video`, only `id` and `name` are filled in."""
+
+    id: CoercedStr = ""
+    name: CoercedStr = ""
+    desc: CoercedStr = ""
+    icon_url: OptStr = None
+    video_count: CoercedInt = 0
+    view_count: CoercedInt = 0
+    create_time: CoercedInt = 0
+    creator: User | None = None  # None for TikTok's own effects
+
+    @property
+    def url(self) -> str:
+        title = quote(re.sub(r"\W+", "-", self.name).strip("-") or "effect")
+        return f"https://www.tiktok.com/effect/{title}-{self.id}"
+
+
 class ExploreCategory(_Base):
     """Category entry from `/api/explore/category_list/` (live-verified 2026-12-29)."""
 
@@ -322,6 +342,7 @@ class Video(_Base):
     video: VideoMeta | None = None
     stats: VideoStats | None = None
     hashtags: list[Hashtag] = Field(default_factory=list)
+    effects: list[Effect] = Field(default_factory=list)  # only from `video_info`; lists don't say
     images: CoercedStrList = Field(default_factory=list)
     image_title: CoercedStr = ""
     is_ad: CoercedBool = Field(False, alias="isAd")

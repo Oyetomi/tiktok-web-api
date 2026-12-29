@@ -10,6 +10,7 @@ from .account import AsyncAccountService
 from .analytics import AsyncAnalyticsService
 from .comments import AsyncCommentService
 from .direct import AsyncDirectService
+from .effects import AsyncEffectService
 from .feeds import AsyncFeedService
 from .hashtags import AsyncHashtagService
 from .interact import AsyncInteractService
@@ -23,6 +24,7 @@ __all__ = [
     "AsyncAnalyticsService",
     "AsyncCommentService",
     "AsyncDirectService",
+    "AsyncEffectService",
     "AsyncFeedService",
     "AsyncHashtagService",
     "AsyncInteractService",
@@ -45,6 +47,7 @@ class AsyncServiceRegistry:
     search: AsyncSearchService
     hashtags: AsyncHashtagService
     music: AsyncMusicService
+    effects: AsyncEffectService
     direct: AsyncDirectService
     live: AsyncLiveService
     analytics: AsyncAnalyticsService
@@ -93,6 +96,7 @@ class AsyncServiceRegistry:
             search=search,
             hashtags=hashtags,
             music=music,
+            effects=AsyncEffectService(http, get_ua=get_ua),
             direct=direct,
             live=live,
             analytics=AsyncAnalyticsService(http, resolve_video_id=feeds.resolve_video_id),

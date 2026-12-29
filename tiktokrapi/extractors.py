@@ -8,6 +8,7 @@ from typing import Any
 from .types import (
     Collection,
     Comment,
+    Effect,
     ExploreCategory,
     Hashtag,
     HashtagDetail,
@@ -166,6 +167,8 @@ def extract_video(data: dict[str, Any]) -> Video:
                 vdict[dst_k] = _first_url(vdict[src_k])
             elif dst_k in vdict and not isinstance(vdict[dst_k], str):
                 vdict[dst_k] = _first_url(vdict[dst_k])
+        if "aweme_id" in data and "play_addr" in vdict:  # app-style items count in milliseconds
+            vdict["duration"] = round(int(vdict.get("duration") or 0) / 1000)
         vdict["play_urls"] = urls
         subs = []
         for si in vdict.get("subtitleInfos") or []:
@@ -191,6 +194,9 @@ def extract_video(data: dict[str, Any]) -> Video:
     stats_dict = _merge_stats_dicts(data.get("stats") or data.get("statistics"), data.get("statsV2"))
     payload["stats"] = VideoStats.model_validate(stats_dict) if stats_dict else None
 
+    effects = {str(e.get("ID") or ""): e for e in data.get("effectStickers") or [] if isinstance(e, dict)}
+    payload["effects"] = [Effect(id=i, name=str(e.get("name") or "")) for i, e in effects.items() if i]
+
     challenges = data.get("challenges") or data.get("cha_list")
     if isinstance(challenges, list):
         # Normalize: challenges use "title", mobile cha_list uses "cha_name"/"cid"
@@ -214,7 +220,8 @@ def extract_video(data: dict[str, Any]) -> Video:
 
 
 def extract_videos(items: list[dict[str, Any]]) -> list[Video]:
-    return [extract_video(it) for it in items if isinstance(it, dict) and it]
+    # In lists, TikTok gives every video the effects of the whole page, so they are left out.
+    return [extract_video({**it, "effectStickers": None}) for it in items if isinstance(it, dict) and it]
 
 
 def extract_comment(data: dict[str, Any]) -> Comment:
@@ -238,6 +245,23 @@ def extract_hashtag_detail(data: dict[str, Any]) -> HashtagDetail:
     return HashtagDetail(
         hashtag=Hashtag.model_validate(ch_raw),
         stats=HashtagStats.model_validate(stats_dict),
+    )
+
+
+def extract_effect(about: dict[str, Any], totals: dict[str, Any] | None = None) -> Effect:
+    """Combine `/api/sticker/detail/` (who made it) with `/api/effect/detail/` (exact totals)."""
+    info = about.get("stickerInfo") or {}
+    sticker, author = info.get("sticker") or {}, info.get("author")
+    exact = next((e for e in (totals or {}).get("sticker_infos") or [] if isinstance(e, dict)), {})
+    return Effect(
+        id=str(sticker.get("id") or exact.get("id") or ""),
+        name=str(sticker.get("name") or exact.get("name") or ""),
+        desc=str(sticker.get("desc") or exact.get("desc") or ""),
+        icon_url=_first_url(sticker.get("coverUrls")) or _first_url(exact.get("icon_url")),
+        video_count=exact.get("user_count") or 0,  # `stickerStats` can be 100 times too low
+        view_count=exact.get("vv_count") or 0,
+        create_time=int(exact.get("publish_time") or 0) // 1000,
+        creator=extract_user(author) if isinstance(author, dict) and author.get("uniqueId") else None,
     )
 
 

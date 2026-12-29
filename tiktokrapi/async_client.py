@@ -38,6 +38,7 @@ from .types import (
     AccountAnalytics,
     Collection,
     Comment,
+    Effect,
     ExploreCategory,
     HashtagDetail,
     LiveGift,
@@ -1420,6 +1421,32 @@ class AsyncClient:
         return self.services.music.iter_videos(
             music_id, amount=amount, page_size=page_size, max_pages=max_pages
         )
+
+    async def effect_info(self, effect: str) -> Effect:
+        """Fetch an effect by ID or link: its name, creator, and how much it is used."""
+        if self._sync_adapter is not None:
+            return await self._call_adapter("effect_info", effect)
+        return await self.services.effects.info(effect)
+
+    async def effect_videos(
+        self, effect: str, *, count: int = 20, cursor: int = 0
+    ) -> tuple[list[Video], int, bool]:
+        if self._sync_adapter is not None:
+            return await self._call_adapter("effect_videos", effect, count=count, cursor=cursor)
+        return await self.services.effects.videos(effect, count=count, cursor=cursor)
+
+    def iter_effect_videos(
+        self,
+        effect: str,
+        *,
+        amount: int = 0,
+        page_size: int = 20,
+        max_pages: int | None = None,
+    ) -> AsyncIterator[Video]:
+        options: dict[str, Any] = {"amount": amount, "page_size": page_size, "max_pages": max_pages}
+        if self._sync_adapter is not None:
+            return self._iter_adapter("iter_effect_videos", effect, **options)
+        return self.services.effects.iter_videos(effect, **options)
 
     # --- Comments & Interactions ------------------------------------------------------------
 

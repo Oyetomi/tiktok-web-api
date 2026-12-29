@@ -36,6 +36,7 @@ from .mixins.analytics import AnalyticsMixin
 from .mixins.auth import AuthMixin
 from .mixins.comment import CommentMixin
 from .mixins.direct import DirectMixin
+from .mixins.effect import EffectMixin
 from .mixins.feed import FeedMixin
 from .mixins.hashtag import HashtagMixin
 from .mixins.interact import InteractMixin, check_action_response
@@ -66,6 +67,7 @@ from .types import (
     AnalyticsSeries,
     AnalyticsShare,
     Collection,
+    Effect,
     ExploreCategory,
     HashtagDetail,
     LiveGift,
@@ -123,6 +125,7 @@ __all__ = [
     "DirectEvent",
     "DirectListener",
     "DirectMessage",
+    "Effect",
     "ExploreCategory",
     "FileSessionStore",
     "HashtagDetail",
@@ -207,6 +210,7 @@ class Client(
     SearchMixin,
     HashtagMixin,
     MusicMixin,
+    EffectMixin,
     LiveMixin,
     UploadMixin,
     AnalyticsMixin,

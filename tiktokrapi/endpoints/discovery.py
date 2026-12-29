@@ -6,13 +6,14 @@ from typing import Any
 
 from .. import exceptions
 from ..extractors import (
+    extract_effect,
     extract_explore_categories,
     extract_hashtag_detail,
     extract_search_suggestions,
     extract_user,
     extract_videos,
 )
-from ..types import ExploreCategory, HashtagDetail, Music, SearchSuggestion, User, Video
+from ..types import Effect, ExploreCategory, HashtagDetail, Music, SearchSuggestion, User, Video
 from . import RequestSpec
 
 # TikTok feature-flag blob — sent as URL-encoded JSON. Static across sessions.
@@ -137,6 +138,38 @@ def build_music_videos(music_id: str, *, count: int = 30, cursor: int = 0) -> Re
         path="/api/music/item_list/",
         params={"musicID": music_id, "count": count, "cursor": cursor},
         from_page="music",
+    )
+
+
+def build_effect_detail(effect_id: str) -> RequestSpec:
+    """An effect and who made it. Its usage count is unreliable: see `build_effect_totals`."""
+    return RequestSpec(path="/api/sticker/detail/", params={"stickerId": effect_id}, from_page="effect")
+
+
+def build_effect_totals(effect_id: str) -> RequestSpec:
+    """Exact totals for an effect. It answers unknown IDs with "server unavailable"."""
+    return RequestSpec(path="/api/effect/detail/", params={"sticker_ids": effect_id}, from_page="effect")
+
+
+def parse_effect_info(about: dict[str, Any], *, effect_id: str) -> Effect:
+    if not (about.get("stickerInfo") or {}).get("sticker"):
+        raise exceptions.NotFound(f"effect {effect_id} not found")
+    return extract_effect(about)
+
+
+def build_effect_videos(effect_id: str, *, count: int = 20, cursor: int = 0) -> RequestSpec:
+    return RequestSpec(
+        path="/api/effect/item/list/",
+        params={"sticker_id": effect_id, "count": count, "cursor": cursor},
+        from_page="effect",
+    )
+
+
+def parse_effect_videos_page(data: dict[str, Any]) -> tuple[list[Video], int, bool]:
+    return (
+        extract_videos(data.get("aweme_list") or []),
+        int(data.get("cursor") or 0),
+        bool(data.get("has_more", False)),
     )
 
 

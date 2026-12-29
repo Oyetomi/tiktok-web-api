@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 _VIDEO_URL_RE = re.compile(r"/(?:video|photo)/(\d+)")
+_EFFECT_URL_RE = re.compile(r"/(?:effect|sticker)/(?:[^/?#]*-)?(\d+)(?![^/?#])|[?&]share_sticker_id=(\d+)")
 
 
 def load_session(path: str | Path) -> dict[str, str]:
@@ -30,6 +31,17 @@ def extract_video_id(video_id_or_url: str) -> str:
     if m:
         return m.group(1)
     raise ValueError(f"Could not extract TikTok video ID from: {video_id_or_url!r}")
+
+
+def extract_effect_id(effect_id_or_url: str) -> str:
+    """Extract the numeric ID from an effect ID or an effect link."""
+    s = str(effect_id_or_url).strip()
+    if s.isdigit():
+        return s
+    m = _EFFECT_URL_RE.search(s)
+    if m:
+        return m.group(1) or m.group(2)
+    raise ValueError(f"Could not extract TikTok effect ID from: {effect_id_or_url!r}")
 
 
 def dump_session(cookies: dict[str, str], path: str | Path) -> None:

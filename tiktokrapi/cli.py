@@ -71,6 +71,7 @@ COMMANDS: dict[str, list[tuple[str, str, str]]] = {
         ("comments", "<link>", "Read comments (add --replies for threads)"),
         ("search", "<words>", "Find videos (--users, --live, or --suggest)"),
         ("hashtag", "<tag>", "List videos for a hashtag"),
+        ("effect", "<link>", "Show an effect and the videos that use it"),
         ("fyp", "", "Show the For You feed"),
         ("explore", "", "Browse Explore feed (--category or --categories)"),
         ("live", "[target]", "LIVE status, --watch chat stream, --search, --check, --batch, --gifts"),
@@ -254,6 +255,10 @@ def show_video(ui: UI, v: Video) -> None:
     extra = [f"#{clean(h.name)}" for h in v.hashtags if h.name and f"#{h.name}".lower() not in caption.lower()]
     if extra:
         fields.append(("Tags", truncate(" ".join(extra), room)))
+    if v.effects:
+        more = f"  +{len(v.effects) - 1} more" if len(v.effects) > 1 else ""
+        effect_id = f"  {v.effects[0].id}{more}"
+        fields.append(("Effect", truncate(clean(v.effects[0].name), room - len(effect_id)) + ui.dim(effect_id)))
     languages = sorted({clean(s.language) for s in v.video.subtitles if s.language}) if v.video else []
     if languages:
         fields.append(("Subtitles", truncate(", ".join(languages), room)))
@@ -606,6 +611,20 @@ def cmd_hashtag(args: argparse.Namespace, ui: UI) -> None:
     note = " · ".join(f"{short(n)} {noun}" for n, noun in ((views, "views"), (posts, "posts")) if n)
     _list_videos(ui, f"#{clean(challenge.get('title')) or tag}", note, videos,
                  empty="TikTok returned no videos for this hashtag.")
+
+
+def cmd_effect(args: argparse.Namespace, ui: UI) -> None:
+    with ui.status("Finding effect…") as status, _open_client(args) as cl:
+        effect = cl.effect_info(args.target)
+        status.update("Loading videos…")
+        videos = _collect(cl.iter_effect_videos(effect.id, amount=args.count), args.count, status, "videos")
+    if args.as_json:
+        _json({"effect": {**effect.model_dump(mode="json"), "url": effect.url}, "videos": [_video_json(v) for v in videos]})
+        return
+    facts = [f"by {_handle(effect.creator)}"] if effect.creator else []
+    facts += [f"{short(n)} {noun}" for n, noun in ((effect.view_count, "views"), (effect.video_count, "posts")) if n]
+    _list_videos(ui, clean(effect.name) or f"Effect {effect.id}", " · ".join(facts), videos,
+                 empty="TikTok returned no videos for this effect.")
 
 
 def cmd_fyp(args: argparse.Namespace, ui: UI) -> None:
@@ -1883,6 +1902,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p = command("hashtag", cmd_hashtag, json_out=True)
     p.add_argument("tag", help="hashtag, with or without #")
+    p.add_argument("--count", type=int, metavar="n", default=10, help="how many videos to load (default: 10)")
+
+    p = command("effect", cmd_effect, json_out=True, link="effect link or ID, shown by: tiktokrapi video <link>")
     p.add_argument("--count", type=int, metavar="n", default=10, help="how many videos to load (default: 10)")
 
     p = command("fyp", cmd_fyp, json_out=True)

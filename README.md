@@ -220,6 +220,18 @@ for video in cl.iter_hashtag_videos("#fyp", amount=50):
     print(video.url)
 ```
 
+### Look up an effect
+
+```python
+effect = cl.effect_info("https://www.tiktok.com/effect/Green-Screen-321729")
+print(effect.name, effect.view_count, effect.creator)
+
+for video in cl.iter_effect_videos(effect.id, amount=20):
+    print(video.url)
+```
+
+To find the effects a post uses, look at `cl.video_info(link).effects`. Videos that come from lists leave it empty, because TikTok doesn't say there which video used what. `effect.creator` is `None` for TikTok's own effects.
+
 ### Browse Explore and playlists
 
 ```python
@@ -421,6 +433,7 @@ tiktokrapi video <link>                     # details of a post
 tiktokrapi comments <link> --replies        # comments with their first replies
 tiktokrapi search "street food" --count 20  # find videos (--users, --live, or --suggest)
 tiktokrapi hashtag streetfood               # videos for a hashtag
+tiktokrapi effect <link>                    # an effect and the videos that use it
 tiktokrapi fyp                              # the For You feed
 tiktokrapi explore --category Comedy        # Explore feed (--categories lists all 21)
 tiktokrapi live @gbnews                     # LIVE status and stream link (--search needs a login)
@@ -590,6 +603,8 @@ Methods that take `sec_uid` also accept `@username`, except for `user_detail()`,
 | `hashtag_info(name)` | Hashtag and its totals as a `HashtagDetail` |
 | `hashtag_detail(name)` | Raw hashtag data |
 | `hashtag_videos(name_or_id)` / `iter_hashtag_videos(name_or_id)` | Videos for a hashtag |
+| `effect_info(id_or_link)` | An effect's name, creator, and totals, as an `Effect` |
+| `effect_videos(id_or_link)` / `iter_effect_videos(id_or_link)` | Videos that use an effect |
 | `music_info(music_id)` | Sound metadata as a `Music` |
 | `music_detail(music_id)` | Raw sound data |
 | `music_videos(music_id)` / `iter_music_videos(music_id)` | Videos using a sound |
@@ -881,7 +896,7 @@ Last checked against TikTok on **2026-12-29**.
 | Session | `login_qr`, `is_session_valid`, settings save and load, `account_info`, `account_settings`, `notifications`, `notification_counts` |
 | Users & Playlists | `user_detail` (including HTML hydration fallback), `me`, `user_posts` (including `/api/creator/item_list/` fallback), `user_reposts` (including `/tiktok/v1/upvote/item/list` fallback), `user_upvotes`, `video_reposters`, `user_liked`, `user_saved`, `user_playlists`, `user_playlists_typed`, `playlist_videos`, `user_collections`, `collection_videos`, `blocked_users`, `follow_requests`, `user_followers`, `user_following`, `user_stories` |
 | Videos & Feeds | `fyp`, `preload`, `following_feed`, `related`, `explore_categories`, `explore`, `video_info` (including HTML hydration fallback), `video_download` (sync & async streaming), `photo_download`, `video_subtitles`, `video_transcript` |
-| Discovery & LIVE | `search`, `search_videos`, `search_users`, `search_users_typed`, `search_suggest`, `search_live`, `live_user_room`, `is_user_live`, `live_room_info`, `live_rooms_info`, `live_check_alive`, `live_gift_list`, `live_poll_messages`, `iter_live_events`, `stream_live_events` (including recovery from dropped connections and the end of a LIVE), `live_listener`, `hashtag_detail`, `hashtag_info`, `hashtag_videos`, `music_detail`, `music_videos`, `music_download` |
+| Discovery & LIVE | `search`, `search_videos`, `search_users`, `search_users_typed`, `search_suggest`, `search_live`, `live_user_room`, `is_user_live`, `live_room_info`, `live_rooms_info`, `live_check_alive`, `live_gift_list`, `live_poll_messages`, `iter_live_events`, `stream_live_events` (including recovery from dropped connections and the end of a LIVE), `live_listener`, `hashtag_detail`, `hashtag_info`, `hashtag_videos`, `effect_info`, `effect_videos`, `music_detail`, `music_videos`, `music_download` |
 | Analytics | `account_analytics`, `video_analytics` (on a photo post), `insights` |
 | Comments | `comments`, `comment_replies`; `comment`, `comment_like`, `comment_unlike`, `comment_delete` (before the Python signer) |
 | Actions | `like` and `unlike` (before the Python signer), `block`, `unblock`, `accept_follow_request`, `decline_follow_request`, `favorite` and `unfavorite` (before the Python signer), `upload`, `photo_upload` (without a sound), `delete_video`, `set_private` |
