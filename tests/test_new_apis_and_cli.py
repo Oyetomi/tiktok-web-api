@@ -439,9 +439,8 @@ def test_expanded_cli_commands_and_batch_archive(monkeypatch, tmp_path, capsys):
     assert code2 == 0
     assert out2 == ""  # both IDs skipped from archive
 
-    # Doctor command returns valid JSON report
+    # Doctor command returns valid JSON report (pure-Python Signer works everywhere)
     code_doc, out_doc, _ = run("doctor", "--json")
     assert code_doc == 0
     doc = json.loads(out_doc)
     assert doc["signer_ok"] is True
-    assert doc["node"] is not None

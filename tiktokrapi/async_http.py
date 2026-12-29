@@ -79,7 +79,9 @@ class AsyncHttpClient:
         self.odin_id = odin_id
         self._plugins: list[Any] = []
 
-        self.session = curl_requests.AsyncSession(impersonate=self.device.impersonate)
+        self.session: curl_requests.AsyncSession[Any] = curl_requests.AsyncSession(
+            impersonate=self.device.impersonate
+        )
         self._sync_session_cookies(self.cookies)
         if self.proxy:
             self.set_proxy(self.proxy)

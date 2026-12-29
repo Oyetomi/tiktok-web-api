@@ -1,18 +1,13 @@
-"""Comment endpoints."""
+"""Comment Client mixin delegating to `ServiceRegistry.comments`."""
 from __future__ import annotations
 
 from collections.abc import Iterator
 from typing import Any
 
-from ..endpoints import comments as ep_comments
-from ..endpoints.interact import check_action_response
 from ..pagination import paginate
+from ..services._common import cid_key
 from ..types import Comment
-from ._base import _ClientMixinBase, exec_spec
-
-
-def _cid_key(item: Any) -> Any:
-    return getattr(item, "cid", item)
+from ._base import _ClientMixinBase
 
 
 class CommentMixin(_ClientMixinBase):
@@ -20,19 +15,12 @@ class CommentMixin(_ClientMixinBase):
         s = str(aweme_id_or_url).strip()
         if s.isdigit():
             return s
-        resolver = getattr(self, "resolve_video_id", None)
-        if callable(resolver):
-            return str(resolver(s))
-        return s
+        return self._services().comments._resolve(s)
 
     def comments(
         self, aweme_id: str, *, count: int = 20, cursor: int = 0
     ) -> tuple[list[Comment], int, bool]:
-        video_id = self._resolve_aweme(aweme_id)
-        data = exec_spec(
-            self.http, ep_comments.build_comments(video_id, count=count, cursor=cursor)
-        )
-        return ep_comments.parse_comments_page(data)
+        return self._services().comments.list(aweme_id, count=count, cursor=cursor)
 
     def iter_comments(
         self,
@@ -48,19 +36,16 @@ class CommentMixin(_ClientMixinBase):
             lambda cur: self.comments(video_id, count=page_size, cursor=cur),
             amount=amount,
             max_pages=max_pages,
-            key=_cid_key,
+            key=cid_key,
         )
 
     def comment_replies(
         self, aweme_id: str, comment_id: str, *, count: int = 20, cursor: int = 0
     ) -> tuple[list[Comment], int, bool]:
         """List replies to a specific comment. Returns (replies, next_cursor, has_more)."""
-        video_id = self._resolve_aweme(aweme_id)
-        data = exec_spec(
-            self.http,
-            ep_comments.build_comment_replies(video_id, comment_id, count=count, cursor=cursor),
+        return self._services().comments.replies(
+            aweme_id, comment_id, count=count, cursor=cursor
         )
-        return ep_comments.parse_comments_page(data)
 
     def iter_comment_replies(
         self,
@@ -77,7 +62,7 @@ class CommentMixin(_ClientMixinBase):
             lambda cur: self.comment_replies(video_id, comment_id, count=page_size, cursor=cur),
             amount=amount,
             max_pages=max_pages,
-            key=_cid_key,
+            key=cid_key,
         )
 
     def comment(
@@ -88,13 +73,7 @@ class CommentMixin(_ClientMixinBase):
         reply_id: str | None = None,
         check: bool = False,
     ) -> dict[str, Any]:
-        video_id = self._resolve_aweme(aweme_id)
-        data = exec_spec(
-            self.http, ep_comments.build_comment_publish(video_id, text, reply_id=reply_id)
-        )
-        if check:
-            check_action_response(data, action="comment")
-        return data
+        return self._services().comments.publish(aweme_id, text, reply_id=reply_id, check=check)
 
     def comment_reply(
         self, aweme_id: str, reply_id: str, text: str, *, check: bool = False
@@ -103,26 +82,10 @@ class CommentMixin(_ClientMixinBase):
         return self.comment(aweme_id, text, reply_id=reply_id, check=check)
 
     def comment_delete(self, *, cid: str, aweme_id: str, check: bool = False) -> dict[str, Any]:
-        video_id = self._resolve_aweme(aweme_id)
-        data = exec_spec(self.http, ep_comments.build_comment_delete(cid=cid, video_id=video_id))
-        if check:
-            check_action_response(data, action="comment_delete")
-        return data
+        return self._services().comments.delete(cid=cid, aweme_id=aweme_id, check=check)
 
     def comment_like(self, *, cid: str, aweme_id: str, check: bool = False) -> dict[str, Any]:
-        video_id = self._resolve_aweme(aweme_id)
-        data = exec_spec(
-            self.http, ep_comments.build_comment_digg(cid=cid, video_id=video_id, digg_type=1)
-        )
-        if check:
-            check_action_response(data, action="comment_like")
-        return data
+        return self._services().comments.like(cid=cid, aweme_id=aweme_id, check=check)
 
     def comment_unlike(self, *, cid: str, aweme_id: str, check: bool = False) -> dict[str, Any]:
-        video_id = self._resolve_aweme(aweme_id)
-        data = exec_spec(
-            self.http, ep_comments.build_comment_digg(cid=cid, video_id=video_id, digg_type=2)
-        )
-        if check:
-            check_action_response(data, action="comment_unlike")
-        return data
+        return self._services().comments.unlike(cid=cid, aweme_id=aweme_id, check=check)

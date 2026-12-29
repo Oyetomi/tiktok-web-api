@@ -1,43 +1,27 @@
-"""Shared Sans-I/O execution helper and static-typing host declaration for Client mixins."""
+"""Shared service delegation and static-typing host declaration for Client mixins."""
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from ..endpoints import RequestSpec
+from ..services._common import exec_spec
+
+__all__ = ["_ClientMixinBase", "exec_spec"]
 
 if TYPE_CHECKING:
     from ..auth.ticketguard import TicketGuard
     from ..http import HttpClient
     from ..plugins import SignerProtocol
+    from ..services.sync import ServiceRegistry
     from ..settings import ClientSettings, DeviceProfile
     from ..types import Music, User, Video
 
 
-def exec_spec(http: Any, spec: RequestSpec) -> dict[str, Any]:
-    """Execute a Sans-I/O `RequestSpec` on either a real `HttpClient` or a minimal test stub."""
-    execute = getattr(http, "execute", None)
-    if callable(execute):
-        return execute(spec)
-    kwargs: dict[str, Any] = {
-        "params": spec.params,
-        "from_page": spec.from_page,
-    }
-    if spec.method != "GET":
-        kwargs["method"] = spec.method
-    if spec.referer is not None:
-        kwargs["referer"] = spec.referer
-    if not spec.sign:
-        kwargs["sign"] = False
-    if spec.body is not None:
-        kwargs["body"] = spec.body
-    return http.request(spec.path, **kwargs)
-
-
 class _ClientMixinBase:
-    """Empty runtime base class providing static type visibility for shared `Client` attributes."""
+    """Shared base providing lazy `ServiceRegistry` lookup and static type visibility for `Client` mixins."""
 
     if TYPE_CHECKING:
         http: HttpClient
+        services: ServiceRegistry
         device: DeviceProfile
         ua: str
         device_id: str
@@ -70,3 +54,46 @@ class _ClientMixinBase:
             overwrite: bool = True,
             progress_callback: Any = None,
         ) -> Any: ...
+
+    def _services(self) -> ServiceRegistry:
+        """Return `self.services` on `Client`, or lazily build one for standalone mixin subclasses."""
+        svc: ServiceRegistry | None = getattr(self, "services", None)
+        if svc is not None:
+            return svc
+        svc = getattr(self, "_lazy_services", None)
+        if svc is None:
+            from ..services.sync import ServiceRegistry
+            from .feed import FeedMixin
+            from .user import UserMixin
+
+            cls = type(self)
+            resolve_vid = (
+                self.resolve_video_id
+                if callable(getattr(self, "resolve_video_id", None))
+                and getattr(cls, "resolve_video_id", None) is not FeedMixin.resolve_video_id
+                else None
+            )
+            get_user_detail = (
+                self.user_detail
+                if callable(getattr(self, "user_detail", None))
+                and getattr(cls, "user_detail", None) is not UserMixin.user_detail
+                else None
+            )
+            get_video_info = (
+                self.video_info
+                if callable(getattr(self, "video_info", None))
+                and getattr(cls, "video_info", None) is not FeedMixin.video_info
+                else None
+            )
+            svc = ServiceRegistry.from_http(
+                self.http,
+                get_im_host=lambda: getattr(self, "im_host", None) or "im-api-sg.tiktok.com",
+                get_device_id=lambda: getattr(self, "device_id", None) or "",
+                get_device=lambda: getattr(self, "device", None),
+                get_ua=lambda: getattr(self, "ua", None),
+                resolve_video_id=resolve_vid,
+                get_user_detail=get_user_detail,
+                get_video_info=get_video_info,
+            )
+            self._lazy_services = svc
+        return svc

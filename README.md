@@ -1,13 +1,12 @@
 # tiktokrapi
 
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue?logo=python&logoColor=white)](https://www.python.org/)
-[![Node.js](https://img.shields.io/badge/node-20.19%2B-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](#license)
 [![Lint: Ruff](https://img.shields.io/badge/lint-ruff-261230?logo=ruff&logoColor=white)](https://github.com/astral-sh/ruff)
 
 Unofficial TikTok web API client for Python, in the style of [instagrapi](https://github.com/subzeroid/instagrapi).
 
-`tiktokrapi` talks to the same endpoints as tiktok.com. It returns typed Pydantic models, persists sessions to a single settings file, and covers users, videos, comments, search, hashtags, sounds, direct messages, and uploads. Requests go out over plain HTTP through `curl_cffi`, with a small Node.js subprocess for URL signing, so no browser is needed at runtime.
+`tiktokrapi` talks to the same endpoints as tiktok.com. It returns typed Pydantic models, persists sessions to a single settings file, and covers users, videos, comments, search, hashtags, sounds, direct messages, LIVE rooms, and uploads. Requests go out over plain HTTP through `curl_cffi` with a built-in pure-Python `X-Bogus` + `X-Gnarly` signer, so neither a browser nor Node.js is required at runtime.
 
 Web API automation is fragile: TikTok can change endpoints, signatures, and rate limits at any time. This project is best suited to testing, research, and controlled automation of accounts you own. Where TikTok's [official APIs](https://developers.tiktok.com/) cover your use case, prefer them.
 
@@ -37,7 +36,7 @@ Web API automation is fragile: TikTok can change endpoints, signatures, and rate
 
 ## Installation
 
-Requires **Python 3.10+** and **Node.js 20.19+** (or 22.7+). The package is not on PyPI, so install it from source:
+Requires **Python 3.10+**. The package is not on PyPI, so install it from source:
 
 ```bash
 git clone https://github.com/Oyetomi/tiktok-web-api.git
@@ -45,15 +44,9 @@ cd tiktok-web-api
 pip install -e .
 ```
 
-> [!IMPORTANT]
-> **The signer implementations are not included in this repository.** Without them, creating a `Client` raises `SignerError: signer did not start`. Supply the two modules below, or pass your own signer object with `Client(signer=...)`.
+Signing (`X-Bogus` + `X-Gnarly`) is built in using pure Python (`tiktokrapi.signer.Signer`) — no Node.js runtime or external JS bundles are needed. To swap in a custom signer, pass `Client(signer=...)`, use `HttpSigner` for a remote signing service, or use `NodeSigner` with your own JS modules.
 
-| File in `tiktokrapi/signer/` | Format | Must export |
-|---|---|---|
-| `xbogus.js` | CommonJS | `module.exports = (queryString, userAgent) => string` |
-| `xgnarly/encode.js` | ES module | `encode(queryString, body, userAgent, counters, { ubcode, sdkVersion }) => string` |
-
-[`worker.mjs`](tiktokrapi/signer/worker.mjs) loads both files and shows exactly how they are called. To check your setup:
+To check your setup:
 
 ```python
 from tiktokrapi.signer import Signer
@@ -340,7 +333,7 @@ tiktokrapi login                            # choose how to log in (qr, password
 tiktokrapi me                               # your profile
 tiktokrapi inbox                            # recent direct messages
 tiktokrapi notifications                    # likes, comments, and new followers (--counts for unread totals)
-tiktokrapi doctor --online                  # check Node.js, signer health, and session validity
+tiktokrapi doctor --online                  # check Python, signer health, and session validity
 ```
 
 `<link>` can be a full link, a `vm.tiktok.com` short link, or a post ID.
@@ -561,7 +554,7 @@ except TikTokError as e:
 | `CaptchaRequired` | TikTok asked for a CAPTCHA, during login or on a request |
 | `LoginError` | Login failed; see the subclasses `WrongCredentials`, `LoginRateLimited`, `AccountLocked`, and `OTPError` |
 | `UploadError` | An upload step failed or an option was invalid |
-| `SignerError` | Node.js or the signer files are missing, or the signer crashed |
+| `SignerError` | Request signing failed (closed signer, remote `HttpSigner` error, or optional `NodeSigner` failure) |
 
 ## Configuration
 
@@ -629,7 +622,7 @@ To use Redis, a database, or anything else, pass an object with `load()`, which 
 
 ### Remote signer
 
-`HttpSigner` gets signatures from your own HTTP service instead of the local Node.js process:
+`HttpSigner` gets signatures from your own HTTP service instead of the built-in pure-Python signer:
 
 ```python
 from tiktokrapi import Client, DeviceProfile, HttpSigner
@@ -642,7 +635,7 @@ The service receives a JSON `POST` with `url`, `ua`, `body`, `counters`, and `ub
 
 ## Async Client
 
-`AsyncClient` runs natively on `curl_cffi.requests.AsyncSession` using the same Sans-I/O `endpoints/` specs and `AsyncServiceRegistry` (`cl.services`) as `Client`. Prefer `await AsyncClient.create(...)` or `await AsyncClient.from_settings_async(...)` so signer startup and session warmup do not block the event loop:
+`AsyncClient` runs natively on `curl_cffi.requests.AsyncSession` using the same Sans-I/O `endpoints/` specs and `AsyncServiceRegistry` (`cl.services`) as `Client`. Prefer `await AsyncClient.create(...)` or `await AsyncClient.from_settings_async(...)` so session warmup does not block the event loop:
 
 ```python
 import asyncio
@@ -719,11 +712,11 @@ tiktokrapi/
 ├── exceptions.py    Error hierarchy (AuthError, ActionBlocked, PrivateAccount, ...)
 ├── cli.py / _ui.py  Command-line tool and terminal UI
 ├── auth/            QR, password, email-code, TOTP/email 2FA, and browser/CDP login
-├── signer/          Resilient Node.js signer (timeouts, auto-restart) + HttpSigner
-└── mixins/          Backward-compatible flat-method mixins delegating to endpoints/
+├── signer/          Built-in pure-Python signer (X-Bogus + X-Gnarly), optional NodeSigner, HttpSigner
+└── mixins/          Backward-compatible flat-method mixins delegating to services/
 ```
 
-Each API call is built from the device profile, signed with `X-Bogus` and `X-Gnarly` by a long-running Node.js process (or a pluggable `HttpSigner`), and sent with a Chrome TLS fingerprint. If TikTok answers with an empty body, the client refreshes its `msToken` and retries once; `user_detail()` and `video_info()` automatically fall back to HTML hydration if TikTok soft-rejects the JSON endpoint.
+Each API call is built from the device profile, signed with `X-Bogus` and `X-Gnarly` in pure Python (or via a pluggable `HttpSigner` / `NodeSigner`), and sent with a Chrome TLS fingerprint. If TikTok answers with an empty body, the client refreshes its `msToken` and retries once; `user_detail()` and `video_info()` automatically fall back to HTML hydration if TikTok soft-rejects the JSON endpoint.
 
 ## Live Verification Status
 
@@ -758,4 +751,4 @@ This project is not affiliated with, endorsed by, or sponsored by TikTok or Byte
 
 ## License
 
-Distributed under the [MIT License](LICENSE).
+Distributed under the [MIT License](LICENSE). The pure-Python `X-Gnarly` implementation in [`tiktokrapi/signer/xgnarly.py`](tiktokrapi/signer/xgnarly.py) is ported from JavaScript code based on [carcabot/tiktok-xgnarly-decoded](https://github.com/carcabot/tiktok-xgnarly-decoded) (MIT License; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).

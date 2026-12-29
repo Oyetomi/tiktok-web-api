@@ -509,12 +509,12 @@ def test_login_qr_is_drawn_in_a_colour_terminal(monkeypatch, login_client, tmp_p
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cli, "Client", client)
     monkeypatch.setattr(UI, "detect", classmethod(lambda cls, no_color=False: UI(color=True, tty=True)))
-    monkeypatch.setattr(cli.shutil, "get_terminal_size", lambda *_: cli.os.terminal_size((100, 40)))
+    monkeypatch.setattr(cli.shutil, "get_terminal_size", lambda *_, **__: cli.os.terminal_size((100, 40)))
     assert cli.main(["login", "qr"]) == 0
     assert "▀" in capsys.readouterr().out
     assert calls == [] and not (tmp_path / cli.DEFAULT_QR_FILE).exists()
 
-    monkeypatch.setattr(cli.shutil, "get_terminal_size", lambda *_: cli.os.terminal_size((100, 12)))
+    monkeypatch.setattr(cli.shutil, "get_terminal_size", lambda *_, **__: cli.os.terminal_size((100, 12)))
     assert cli.main(["login", "qr", "--no-open"]) == 0  # window too short: fall back to the file
     assert calls == [] and (tmp_path / cli.DEFAULT_QR_FILE).exists()
 

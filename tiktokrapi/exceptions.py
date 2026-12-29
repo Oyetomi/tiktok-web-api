@@ -83,7 +83,7 @@ class OTPError(LoginError):
 
 
 class SignerError(TikTokError):
-    """Node signer subprocess failed (crash, missing bundle, etc)."""
+    """Request signer failed (closed signer, remote HTTP error, or optional NodeSigner failure)."""
 
 
 class UploadError(TikTokError):

@@ -42,10 +42,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .. import config
-from ..endpoints import interact as ep_interact
-from ..endpoints.interact import check_action_response
 from ..exceptions import TikTokError, UploadError
-from ._base import _ClientMixinBase, exec_spec
+from ._base import _ClientMixinBase
 
 if TYPE_CHECKING:
     from ..types import User
@@ -482,30 +480,16 @@ class UploadMixin(_ClientMixinBase):
         return data
 
     def _resolve_upload_video_id(self, aweme_id_or_url: str) -> str:
-        s = str(aweme_id_or_url).strip()
-        if s.isdigit():
-            return s
-        resolver = getattr(self, "resolve_video_id", None)
-        if callable(resolver):
-            return str(resolver(s))
-        return s
+        return self._services().interact._resolve_video(aweme_id_or_url)
 
     def delete_video(self, aweme_id: str, *, check: bool = False) -> dict[str, Any]:
         """Delete one of the user's own videos (accepts ID or URL)."""
-        video_id = self._resolve_upload_video_id(aweme_id)
-        data = exec_spec(self.http, ep_interact.build_delete_video(video_id))
-        if check:
-            check_action_response(data, action="delete_video")
-        return data
+        return self._services().interact.delete_video(aweme_id, check=check)
 
     def visibility(
         self, aweme_id: str, *, visibility: int, check: bool = False
     ) -> dict[str, Any]:
         """Change video visibility (0=public, 1=friends, 2=private). Accepts ID or URL."""
-        video_id = self._resolve_upload_video_id(aweme_id)
-        data = exec_spec(
-            self.http, ep_interact.build_modify_visibility(video_id, visibility=visibility)
+        return self._services().interact.visibility(
+            aweme_id, visibility=visibility, check=check
         )
-        if check:
-            check_action_response(data, action="visibility")
-        return data

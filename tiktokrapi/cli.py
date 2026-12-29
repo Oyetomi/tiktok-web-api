@@ -91,7 +91,7 @@ COMMANDS: dict[str, list[tuple[str, str, str]]] = {
         ("me", "", "Show your profile"),
         ("inbox", "", "Read recent direct messages"),
         ("notifications", "", "Show recent likes, comments, and new followers"),
-        ("doctor", "", "Check Node.js, signer health, and session file"),
+        ("doctor", "", "Check Python, signer health, and session file"),
     ],
 }
 SUMMARIES = {name: summary for group in COMMANDS.values() for name, _, summary in group}
@@ -1280,8 +1280,8 @@ def cmd_doctor(args: argparse.Namespace, ui: UI) -> None:
     ui.heading("tiktokrapi doctor", f"v{__version__}")
     rows = [
         ("Python", platform.python_version()),
-        ("Node.js", node_ver or ui.bad("not found")),
-        ("Signer", ui.good("ready") if signer_ok else ui.bad(signer_err or "failed")),
+        ("Node.js", node_ver or ui.dim("not installed (optional)")),
+        ("Signer", ui.good("ready (pure Python)") if signer_ok else ui.bad(signer_err or "failed")),
         ("Settings", f"{settings_path} ({'valid' if settings_valid else 'invalid'})" if settings_exists else ui.dim(f"{settings_path} (not found)")),
         ("Session", ui.good("sessionid present") if has_sessionid else ui.dim("anonymous")),
     ]
@@ -1777,7 +1777,7 @@ def _explain(exc: Exception, args: argparse.Namespace) -> tuple[str, str]:
                 "It may need an account (tiktokrapi login), or TikTok may be limiting your connection.")
     if isinstance(exc, exceptions.SignerError) and "did not start" in text:
         return ("The request signer could not start.",
-                "It needs Node.js 20.19 or newer and the signer files described in the README.")
+                "The optional NodeSigner needs Node.js 20.19 or newer and the JS bundles; the default Python signer needs neither.")
     if isinstance(exc, ValueError) and "video ID" in text:
         return f"{getattr(args, 'target', 'That')!r} is not a TikTok link or post ID.", ""
     return text or type(exc).__name__, ""

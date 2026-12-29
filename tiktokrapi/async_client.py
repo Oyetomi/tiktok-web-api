@@ -31,7 +31,7 @@ from .plugins import (
 )
 from .services.async_ import AsyncServiceRegistry
 from .settings import ClientSettings, DeviceProfile
-from .signer import Signer
+from .signer import NodeSigner, Signer
 from .types import (
     Comment,
     ExploreCategory,
@@ -133,7 +133,13 @@ class AsyncClient:
         )
         self._owns_signer = signer is None
         self.signer: SignerProtocol = (
-            signer if signer is not None else Signer(self.ua, node_path=node_path)
+            signer
+            if signer is not None
+            else (
+                NodeSigner(self.ua, node_path=node_path)
+                if node_path != "node"
+                else Signer(self.ua)
+            )
         )
 
         def on_change(updated_cookies: dict[str, str]) -> None:
@@ -162,6 +168,8 @@ class AsyncClient:
             self.http,
             get_im_host=lambda: self.im_host,
             get_device_id=lambda: self.device_id,
+            get_device=lambda: self.device,
+            get_ua=lambda: self.ua,
         )
         self._needs_warmup = bool(warmup)
 

@@ -1,10 +1,11 @@
 [project]
 name = "tiktokrapi"
 version = "0.1.0"
-description = "Modern TikTok web API — instagrapi-style, pure Python with Node signer subprocess"
+description = "Modern TikTok web API — instagrapi-style, pure Python"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 dependencies = [
     "curl-cffi>=0.17",
     "pydantic>=2.5",
@@ -29,8 +30,12 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["tiktokrapi"]
 include = [
-    "tiktokrapi/signer/*.js",
-    "tiktokrapi/signer/*.mjs",
+    "tiktokrapi/signer/worker.mjs",
+    "tiktokrapi/signer/xbogus_entry.js",
+]
+exclude = [
+    "tiktokrapi/signer/xbogus.js",
+    "tiktokrapi/signer/xgnarly/**",
 ]
 
 [tool.ruff]

@@ -1,4 +1,4 @@
-"""Node signer subprocess (with RPC timeouts, auto-restart, and dynamic counters) + HttpSigner."""
+"""URL signers: pure-Python `Signer` (default), optional `NodeSigner` subprocess, and `HttpSigner`."""
 from __future__ import annotations
 
 import atexit
@@ -15,19 +15,104 @@ from typing import Any
 from curl_cffi import requests as curl_requests
 
 from ..exceptions import SignerError
+from .xbogus import decode_xbogus, encode_xbogus
+from .xgnarly import decode_xgnarly, encode_xgnarly
 
 SIGNER_DIR = Path(__file__).parent
 WORKER = SIGNER_DIR / "worker.mjs"
 
 
 class Signer:
-    """Persistent Node signer.
+    """Pure-Python TikTok web URL signer (`X-Bogus` + `X-Gnarly`).
 
-    Spawns one Node subprocess that loads the XBogus + XGnarly bundles once,
-    then signs URLs on demand via JSON-RPC over stdin/stdout.
+    Requires no Node.js runtime or external binaries. Thread-safe via internal lock,
+    maintains realistic monotonic per-session request counters, and supports both
+    sync `sign()` and native async `asign()`.
+    """
 
-    Thread-safe via internal lock, with cross-platform RPC timeouts, automatic
-    subprocess restart on crash, and realistic per-session incrementing counters.
+    def __init__(
+        self,
+        ua: str,
+        *,
+        sdk_version: str = "1.0.0.368",
+        node_path: str | None = None,
+    ):
+        del node_path  # accepted for backwards compatibility; pure Python does not use Node
+        self.ua = ua
+        self._sdk_version = sdk_version
+        self._lock = threading.Lock()
+        self._closed = False
+
+        base_xhr = random.randint(20, 80)
+        base_fetch = random.randint(15, 60)
+        self._counters: dict[str, int] = {
+            "totalXHRRequests": base_xhr,
+            "totalFetchRequests": base_fetch,
+            "interceptedXHRRequests": max(1, base_xhr // 3),
+            "interceptedFetchRequests": max(1, base_fetch // 2),
+        }
+
+    def _next_counters_locked(self) -> dict[str, int]:
+        self._counters["totalFetchRequests"] += 1
+        self._counters["interceptedFetchRequests"] += 1
+        return dict(self._counters)
+
+    def sign(
+        self,
+        url: str,
+        *,
+        body: str = "",
+        counters: dict[str, int] | None = None,
+        ubcode: int = 8,
+    ) -> str:
+        """Append `X-Bogus` and `X-Gnarly` to `url` and return the signed URL."""
+        with self._lock:
+            if self._closed:
+                raise SignerError("signer has been closed")
+            req_counters = dict(counters) if counters is not None else self._next_counters_locked()
+            ua = self.ua
+
+        query_str = url.split("?", 1)[1] if "?" in url else ""
+        xb = encode_xbogus(query_str, ua)
+        xg = encode_xgnarly(
+            query_str,
+            body or "",
+            ua,
+            req_counters,
+            ubcode=ubcode,
+            sdk_version=self._sdk_version,
+        )
+        sep = "&" if "?" in url else "?"
+        return f"{url}{sep}X-Bogus={xb}&X-Gnarly={xg}"
+
+    async def asign(
+        self,
+        url: str,
+        *,
+        body: str = "",
+        counters: dict[str, int] | None = None,
+        ubcode: int = 8,
+    ) -> str:
+        """Native async signing interface (in-process, non-blocking microseconds)."""
+        return self.sign(url, body=body, counters=counters, ubcode=ubcode)
+
+    def ping(self) -> bool:
+        return not self._closed
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+
+
+PythonSigner = Signer
+
+
+class NodeSigner:
+    """Optional persistent Node.js JSON-RPC signer subprocess.
+
+    Spawns one Node subprocess running `worker.mjs` (requires user-supplied
+    `xbogus.js` and `xgnarly/encode.js`). Thread-safe via internal lock, with
+    RPC timeouts, automatic subprocess restart on crash, and dynamic counters.
     """
 
     def __init__(
@@ -49,7 +134,6 @@ class Signer:
         self._proc: subprocess.Popen[str] | None = None
         self._out_q: queue.Queue[str | None] = queue.Queue()
 
-        # Monotonic per-session request counters (incremented on each sign() call)
         base_xhr = random.randint(20, 80)
         base_fetch = random.randint(15, 60)
         self._counters: dict[str, int] = {
@@ -232,7 +316,7 @@ class Signer:
         counters: dict | None = None,
         ubcode: int = 8,
     ) -> str:
-        """Append X-Bogus + X-Gnarly to URL. Returns signed URL."""
+        """Append X-Bogus + X-Gnarly to URL via the Node worker. Returns signed URL."""
         with self._lock:
             req_counters = dict(counters) if counters is not None else self._next_counters_locked()
         resp = self._rpc(
@@ -280,7 +364,7 @@ class HttpSigner:
         self.ua = ua
         self.headers = dict(headers or {})
         self.timeout = float(timeout)
-        self._session = curl_requests.Session()
+        self._session: curl_requests.Session[Any] = curl_requests.Session()
         self._lock = threading.Lock()
         self._counters = {
             "totalXHRRequests": random.randint(20, 80),
@@ -334,4 +418,13 @@ class HttpSigner:
             self._session.close()
 
 
-__all__ = ["HttpSigner", "Signer"]
+__all__ = [
+    "HttpSigner",
+    "NodeSigner",
+    "PythonSigner",
+    "Signer",
+    "decode_xbogus",
+    "decode_xgnarly",
+    "encode_xbogus",
+    "encode_xgnarly",
+]

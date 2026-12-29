@@ -69,7 +69,9 @@ class HttpClient:
         self.odin_id = odin_id
         self._plugins: list[Any] = []
 
-        self.session = curl_requests.Session(impersonate=self.device.impersonate)
+        self.session: curl_requests.Session[Any] = curl_requests.Session(
+            impersonate=self.device.impersonate
+        )
         # Re-entrant locks serialize curl_cffi session access across threads (e.g. AsyncClient)
         self._session_lock = threading.RLock()
         self._refresh_lock = threading.RLock()

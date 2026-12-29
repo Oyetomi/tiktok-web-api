@@ -16,11 +16,10 @@ from ..auth.http_login import (
     start_qr_login,
 )
 from ..auth.ticketguard import TicketGuard
-from ..endpoints import users as ep_users
 from ..exceptions import LoginRateLimited
 from ..settings import ClientSettings
 from ..utils import dump_session, load_session
-from ._base import _ClientMixinBase, exec_spec
+from ._base import _ClientMixinBase
 
 if TYPE_CHECKING:
     from .. import Client
@@ -150,7 +149,7 @@ class AuthMixin(_ClientMixinBase):
 
     def account_info(self) -> dict[str, Any]:
         """Fetch logged-in account details via `/passport/web/account/info/`."""
-        return exec_spec(self.http, ep_users.build_account_info())
+        return self._services().users.account_info()
 
     def is_session_valid(self) -> bool:
         """Verify live session validity against TikTok without raising on expired cookies."""

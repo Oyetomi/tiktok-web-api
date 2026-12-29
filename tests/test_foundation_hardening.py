@@ -50,7 +50,7 @@ from tiktokrapi.mixins.search import SearchMixin
 from tiktokrapi.mixins.upload import _extract_tags
 from tiktokrapi.mixins.user import UserMixin
 from tiktokrapi.pagination import paginate, paginate_dual_cursor
-from tiktokrapi.signer import Signer
+from tiktokrapi.signer import NodeSigner, Signer
 from tiktokrapi.types import User, Video
 
 FIXTURES = Path(__file__).parent / "fixtures" / "drift_payloads.json"
@@ -367,7 +367,28 @@ def test_private_account_exception_on_user_detail():
 
 
 def test_signer_dynamic_counters_and_auto_restart():
-    s = Signer(UA, rpc_timeout=5.0, auto_restart=True)
+    # Pure-Python default Signer increments counters on every call
+    py_signer = Signer(UA)
+    try:
+        py_before = py_signer._counters["totalFetchRequests"]
+        signed = py_signer.sign("https://www.tiktok.com/api/test/?aid=1988&msToken=X")
+        assert "X-Bogus=" in signed and "X-Gnarly=" in signed
+        assert py_signer._counters["totalFetchRequests"] == py_before + 1
+    finally:
+        py_signer.close()
+
+    # Optional NodeSigner subprocess auto-restart (only when local JS bundles are present)
+    import shutil
+
+    signer_dir = Path(__file__).resolve().parent.parent / "tiktokrapi" / "signer"
+    if not (
+        (signer_dir / "xbogus.js").is_file()
+        and (signer_dir / "xgnarly" / "encode.js").is_file()
+        and shutil.which("node")
+    ):
+        return
+
+    s = NodeSigner(UA, rpc_timeout=5.0, auto_restart=True)
     try:
         before = s._counters["totalFetchRequests"]
         u1 = s.sign("https://www.tiktok.com/api/test/?aid=1988&msToken=X")

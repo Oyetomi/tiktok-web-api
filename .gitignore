@@ -46,6 +46,8 @@ dist/
 .DS_Store
 Thumbs.db
 
-# --- Node (signer) ---
+# --- Node (optional legacy signer) ---
 node_modules/
 *.log
+tiktokrapi/signer/xbogus.js
+tiktokrapi/signer/xgnarly/

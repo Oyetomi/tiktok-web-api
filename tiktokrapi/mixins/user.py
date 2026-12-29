@@ -1,25 +1,22 @@
-"""User-related endpoints, bounded username resolution cache, and auto-paginating iterators."""
+"""User-related Client mixin delegating to `ServiceRegistry.users`."""
 from __future__ import annotations
 
 from collections.abc import Iterator
 from typing import Any
 
-from .. import config, exceptions
 from ..cache import TTLCache
-from ..endpoints import discovery as ep_discovery
-from ..endpoints import hydration as ep_hydration
 from ..endpoints import users as ep_users
 from ..pagination import paginate, paginate_dual_cursor
+from ..services._common import id_key
 from ..types import Playlist, User, Video
-from ._base import _ClientMixinBase, exec_spec
-
-
-def _item_key(item: Any) -> Any:
-    return getattr(item, "id", item)
+from ._base import _ClientMixinBase
 
 
 class UserMixin(_ClientMixinBase):
     def _get_sec_uid_cache(self) -> TTLCache[str, str]:
+        svc = getattr(self, "services", None)
+        if svc is not None:
+            return svc.users.sec_uid_cache
         cache: TTLCache[str, str] | None = getattr(self, "_sec_uid_cache", None)
         if not isinstance(cache, TTLCache):
             cache = TTLCache(maxsize=512, ttl=3600.0)
@@ -27,6 +24,9 @@ class UserMixin(_ClientMixinBase):
         return cache
 
     def _get_uid_cache(self) -> TTLCache[str, str]:
+        svc = getattr(self, "services", None)
+        if svc is not None:
+            return svc.users.uid_cache
         cache: TTLCache[str, str] | None = getattr(self, "_uid_cache", None)
         if not isinstance(cache, TTLCache):
             cache = TTLCache(maxsize=512, ttl=3600.0)
@@ -35,6 +35,8 @@ class UserMixin(_ClientMixinBase):
 
     def _resolve_sec_uid(self, user_or_sec_uid: str) -> str:
         """Accept either a TikTok `secUid` (`MS4wLj...`) or a `@username` / handle."""
+        if getattr(self, "services", None) is not None and type(self).user_detail is UserMixin.user_detail:
+            return self.services.users.resolve_sec_uid(user_or_sec_uid)
         s = user_or_sec_uid.strip().lstrip("@")
         if not s:
             raise ValueError("provide a username or sec_uid")
@@ -52,40 +54,11 @@ class UserMixin(_ClientMixinBase):
         return user.sec_uid
 
     def _resolve_numeric_user_id(self, user_or_sec_uid: str) -> str:
-        s = user_or_sec_uid.strip().lstrip("@")
-        if not s:
-            raise ValueError("provide a username, user_id, or sec_uid")
-        if s.isdigit():
-            return s
-        uid_cache = self._get_uid_cache()
-        cached = uid_cache.get(s)
-        if cached:
-            return cached
-        if s.startswith("MS4wLj"):
-            try:
-                u = self.user_detail(sec_uid=s)
-                if u.id:
-                    uid_cache.set(s, u.id)
-                    return u.id
-            except Exception:
-                pass
-            me_data = self.account_info().get("data") or {}
-            if me_data.get("sec_user_id") == s and me_data.get("user_id_str"):
-                uid = str(me_data["user_id_str"])
-                uid_cache.set(s, uid)
-                return uid
-            raise exceptions.NotFound(
-                "Could not resolve numeric user_id from sec_uid; pass @username or numeric user_id"
-            )
-        user = self.user_detail(unique_id=s)
-        if user.sec_uid:
-            self._get_sec_uid_cache().set(s.lower(), user.sec_uid)
-            uid_cache.set(user.sec_uid, user.id)
-        return user.id
+        return self._services().users.resolve_numeric_user_id(user_or_sec_uid)
 
     def user_id_from_username(self, username: str) -> str:
         """Resolve numeric `user_id` from a TikTok handle (instagrapi-style helper)."""
-        return self.user_detail(unique_id=username.strip().lstrip("@")).id
+        return self._services().users.user_id_from_username(username)
 
     def user_sec_uid(self, username: str) -> str:
         """Resolve `sec_uid` from a TikTok handle (TTL-cached per Client)."""
@@ -93,12 +66,7 @@ class UserMixin(_ClientMixinBase):
 
     def me(self) -> User:
         """Fetch the logged-in account's own typed `User` profile."""
-        data = self.account_info().get("data") or {}
-        sec_uid = data.get("sec_user_id")
-        username = data.get("username")
-        if not sec_uid and not username:
-            raise exceptions.AuthError("Not logged in — account_info returned no user")
-        return self.user_detail(unique_id=username, sec_uid=sec_uid)
+        return self._services().users.me()
 
     def user_info_by_username(self, username: str) -> User:
         """instagrapi-style alias for `user_detail(unique_id=username)`."""
@@ -112,34 +80,11 @@ class UserMixin(_ClientMixinBase):
         cursor: int = 0,
     ) -> dict[str, Any]:
         """Fetch active stories for a user via `/api/story/item_list/` (accepts numeric user_id or @username)."""
-        s = user_id_or_username.strip().lstrip("@")
-        author_id = s if s.isdigit() else self.user_id_from_username(s)
-        return exec_spec(
-            self.http, ep_users.build_user_stories(author_id, count=count, cursor=cursor)
-        )
+        return self._services().users.stories(user_id_or_username, count=count, cursor=cursor)
 
     def user_detail(self, *, unique_id: str | None = None, sec_uid: str | None = None) -> User:
         """Fetch full user profile by username or secUid (with HTML hydration fallback)."""
-        try:
-            data = exec_spec(
-                self.http, ep_users.build_user_detail(unique_id=unique_id, sec_uid=sec_uid)
-            )
-            return ep_users.parse_user_detail(data)
-        except (exceptions.InvalidResponse, exceptions.SignatureError, exceptions.RateLimited) as api_err:
-            if not unique_id or not hasattr(self.http, "raw_request"):
-                raise
-            try:
-                r = self.http.raw_request(
-                    "GET",
-                    ep_hydration.user_profile_html_url(unique_id),
-                    headers={"User-Agent": self.ua, "Accept": "text/html"},
-                    timeout=config.DEFAULT_TIMEOUT,
-                )
-                return ep_hydration.parse_user_detail_html(r.text, unique_id=unique_id)
-            except (exceptions.NotFound, exceptions.PrivateAccount):
-                raise
-            except Exception:
-                raise api_err from None
+        return self._services().users.detail(unique_id=unique_id, sec_uid=sec_uid)
 
     def _user_posts_creator_fallback(
         self,
@@ -149,16 +94,9 @@ class UserMixin(_ClientMixinBase):
         cursor: int,
     ) -> tuple[list[Video], int, bool]:
         """Fallback post list via `/api/creator/item_list/` (cursor is epoch ms)."""
-        data = exec_spec(
-            self.http,
-            ep_users.build_user_posts_creator_fallback(
-                resolved_sec_uid,
-                count=count,
-                cursor=cursor,
-                app_language=self.device.app_language,
-            ),
+        return self._services().users._creator_posts_fallback(
+            resolved_sec_uid, count=count, cursor=cursor
         )
-        return ep_users.parse_creator_fallback_page(data)
 
     def user_posts(
         self,
@@ -172,15 +110,7 @@ class UserMixin(_ClientMixinBase):
         Automatically falls back to `/api/creator/item_list/` if `/api/post/item_list/`
         is soft-throttled (`SignatureError` / `RateLimited`).
         """
-        resolved = self._resolve_sec_uid(sec_uid)
-        spec = ep_users.build_user_posts(
-            resolved, count=count, cursor=cursor, app_language=self.device.app_language
-        )
-        try:
-            data = exec_spec(self.http, spec)
-        except (exceptions.SignatureError, exceptions.RateLimited):
-            return self._user_posts_creator_fallback(resolved, count=count, cursor=cursor)
-        return ep_users.parse_video_list_page(data)
+        return self._services().users.posts(sec_uid, count=count, cursor=cursor)
 
     def iter_user_posts(
         self,
@@ -196,7 +126,7 @@ class UserMixin(_ClientMixinBase):
             lambda cur: self.user_posts(sec_uid, count=page_size, cursor=cur),
             amount=amount,
             max_pages=max_pages,
-            key=_item_key,
+            key=id_key,
         )
 
     def user_reposts(
@@ -211,18 +141,7 @@ class UserMixin(_ClientMixinBase):
         Automatically falls back to `/tiktok/v1/upvote/item/list` (live-verified 2026-12-29)
         if `/api/repost/item_list/` is soft-throttled (`SignatureError` / `RateLimited`).
         """
-        raw_arg = sec_uid.strip().lstrip("@")
-        if raw_arg.isdigit():
-            return self.user_upvotes(raw_arg, offset=cursor, count=count)
-        resolved = self._resolve_sec_uid(sec_uid)
-        try:
-            data = exec_spec(
-                self.http, ep_users.build_user_reposts(resolved, count=count, cursor=cursor)
-            )
-            return ep_users.parse_video_list_page(data)
-        except (exceptions.SignatureError, exceptions.RateLimited):
-            uid = self._resolve_numeric_user_id(resolved if resolved == raw_arg else raw_arg)
-            return self.user_upvotes(uid, offset=cursor, count=count)
+        return self._services().users.reposts(sec_uid, count=count, cursor=cursor)
 
     def user_upvotes(
         self,
@@ -233,14 +152,9 @@ class UserMixin(_ClientMixinBase):
         scene: int = 0,
     ) -> tuple[list[Video], int, bool]:
         """List a user's reposted videos directly via `/tiktok/v1/upvote/item/list` (live-verified)."""
-        uid = self._resolve_numeric_user_id(user_id_or_username)
-        data = exec_spec(
-            self.http,
-            ep_users.build_user_reposts_upvote_fallback(
-                uid, count=count, offset=offset, scene=scene
-            ),
+        return self._services().users.upvotes(
+            user_id_or_username, offset=offset, count=count, scene=scene
         )
-        return ep_users.parse_upvote_item_list_page(data, current_offset=offset)
 
     def video_reposters(
         self,
@@ -251,13 +165,9 @@ class UserMixin(_ClientMixinBase):
         scene: int = 0,
     ) -> tuple[list[User], int, bool]:
         """List users who reposted a video via `/tiktok/v1/upvote/list` (live-verified)."""
-        s = str(aweme_id).strip()
-        video_id = s if s.isdigit() else str(getattr(self, "resolve_video_id", lambda x: x)(s))
-        data = exec_spec(
-            self.http,
-            ep_users.build_video_reposters(video_id, cursor=cursor, count=count, scene=scene),
+        return self._services().users.video_reposters(
+            aweme_id, cursor=cursor, count=count, scene=scene
         )
-        return ep_users.parse_video_reposters_page(data)
 
     def iter_video_reposters(
         self,
@@ -272,7 +182,7 @@ class UserMixin(_ClientMixinBase):
             lambda cur: self.video_reposters(aweme_id, cursor=cur, count=page_size),
             amount=amount,
             max_pages=max_pages,
-            key=_item_key,
+            key=id_key,
         )
 
     def iter_user_reposts(
@@ -290,7 +200,7 @@ class UserMixin(_ClientMixinBase):
             lambda cur: self.user_reposts(target, count=page_size, cursor=cur),
             amount=amount,
             max_pages=max_pages,
-            key=_item_key,
+            key=id_key,
         )
 
     def user_liked(
@@ -301,11 +211,7 @@ class UserMixin(_ClientMixinBase):
         cursor: int = 0,
     ) -> tuple[list[Video], int, bool]:
         """List a user's liked videos (if public or self). Accepts `sec_uid` or `@username`."""
-        resolved = self._resolve_sec_uid(sec_uid)
-        data = exec_spec(
-            self.http, ep_users.build_user_liked(resolved, count=count, cursor=cursor)
-        )
-        return ep_users.parse_video_list_page(data)
+        return self._services().users.liked(sec_uid, count=count, cursor=cursor)
 
     def iter_user_liked(
         self,
@@ -321,7 +227,7 @@ class UserMixin(_ClientMixinBase):
             lambda cur: self.user_liked(sec_uid, count=page_size, cursor=cur),
             amount=amount,
             max_pages=max_pages,
-            key=_item_key,
+            key=id_key,
         )
 
     def user_saved(
@@ -333,17 +239,7 @@ class UserMixin(_ClientMixinBase):
     ) -> tuple[list[Video], int, bool]:
         """List saved/bookmarked (collected) videos via `/api/user/collect/item_list/`.
         Defaults to the logged-in account when `sec_uid` is omitted."""
-        if sec_uid:
-            resolved = self._resolve_sec_uid(sec_uid)
-        else:
-            me_data = self.account_info().get("data") or {}
-            resolved = str(me_data.get("sec_user_id") or "")
-            if not resolved:
-                raise exceptions.AuthError("Provide sec_uid or log in first")
-        data = exec_spec(
-            self.http, ep_users.build_user_saved(resolved, count=count, cursor=cursor)
-        )
-        return ep_users.parse_video_list_page(data)
+        return self._services().users.saved(sec_uid, count=count, cursor=cursor)
 
     def iter_user_saved(
         self,
@@ -354,17 +250,16 @@ class UserMixin(_ClientMixinBase):
         max_pages: int | None = None,
     ) -> Iterator[Video]:
         """Auto-paginating iterator over saved/bookmarked videos."""
-        resolved: str | None = self._resolve_sec_uid(sec_uid) if sec_uid else None
-        if resolved is None:
-            me_data = self.account_info().get("data") or {}
-            resolved = str(me_data.get("sec_user_id") or "")
-            if not resolved:
-                raise exceptions.AuthError("Provide sec_uid or log in first")
+        if type(self).user_saved is UserMixin.user_saved:
+            return self._services().users.iter_saved(
+                sec_uid, amount=amount, page_size=page_size, max_pages=max_pages
+            )
+        target = self._resolve_sec_uid(sec_uid) if sec_uid else None
         return paginate(
-            lambda cur: self.user_saved(resolved, count=page_size, cursor=cur),
+            lambda cur: self.user_saved(target, count=page_size, cursor=cur),
             amount=amount,
             max_pages=max_pages,
-            key=_item_key,
+            key=id_key,
         )
 
     def user_playlists(
@@ -375,10 +270,7 @@ class UserMixin(_ClientMixinBase):
         cursor: int = 0,
     ) -> dict[str, Any]:
         """List a user's playlists raw JSON (accepts `sec_uid` or `@username`)."""
-        resolved = self._resolve_sec_uid(sec_uid)
-        return exec_spec(
-            self.http, ep_users.build_user_playlists(resolved, count=count, cursor=cursor)
-        )
+        return self._services().users.playlists(sec_uid, count=count, cursor=cursor)
 
     def user_playlists_typed(
         self,
@@ -388,8 +280,7 @@ class UserMixin(_ClientMixinBase):
         cursor: int = 0,
     ) -> tuple[list[Playlist], int, bool]:
         """List a user's playlists as typed `Playlist` models."""
-        data = self.user_playlists(sec_uid, count=count, cursor=cursor)
-        return ep_users.parse_user_playlists_page(data)
+        return self._services().users.playlists_typed(sec_uid, count=count, cursor=cursor)
 
     def iter_user_playlists(
         self,
@@ -405,7 +296,7 @@ class UserMixin(_ClientMixinBase):
             lambda cur: self.user_playlists_typed(sec_uid, count=page_size, cursor=cur),
             amount=amount,
             max_pages=max_pages,
-            key=_item_key,
+            key=id_key,
         )
 
     def playlist_videos(
@@ -416,10 +307,7 @@ class UserMixin(_ClientMixinBase):
         cursor: int = 0,
     ) -> tuple[list[Video], int, bool]:
         """List videos inside a playlist via `/api/mix/item_list/`."""
-        data = exec_spec(
-            self.http, ep_discovery.build_playlist_videos(mix_id, count=count, cursor=cursor)
-        )
-        return ep_users.parse_video_list_page(data)
+        return self._services().users.playlist_videos(mix_id, count=count, cursor=cursor)
 
     def iter_playlist_videos(
         self,
@@ -434,7 +322,7 @@ class UserMixin(_ClientMixinBase):
             lambda cur: self.playlist_videos(mix_id, count=page_size, cursor=cur),
             amount=amount,
             max_pages=max_pages,
-            key=_item_key,
+            key=id_key,
         )
 
     def user_followers(
@@ -446,14 +334,9 @@ class UserMixin(_ClientMixinBase):
         max_cursor: int = 0,
     ) -> tuple[list[User], int, int, bool]:
         """List a user's followers (`scene=67`). Accepts `sec_uid` or `@username`."""
-        resolved = self._resolve_sec_uid(sec_uid)
-        data = exec_spec(
-            self.http,
-            ep_users.build_user_list(
-                resolved, scene=67, count=count, min_cursor=min_cursor, max_cursor=max_cursor
-            ),
+        return self._services().users.followers(
+            sec_uid, count=count, min_cursor=min_cursor, max_cursor=max_cursor
         )
-        return ep_users.parse_user_list_page(data)
 
     def iter_user_followers(
         self,
@@ -471,7 +354,7 @@ class UserMixin(_ClientMixinBase):
             ),
             amount=amount,
             max_pages=max_pages,
-            key=_item_key,
+            key=id_key,
         )
 
     def user_following(
@@ -483,14 +366,9 @@ class UserMixin(_ClientMixinBase):
         max_cursor: int = 0,
     ) -> tuple[list[User], int, int, bool]:
         """List accounts a user follows (`scene=21`). Accepts `sec_uid` or `@username`."""
-        resolved = self._resolve_sec_uid(sec_uid)
-        data = exec_spec(
-            self.http,
-            ep_users.build_user_list(
-                resolved, scene=21, count=count, min_cursor=min_cursor, max_cursor=max_cursor
-            ),
+        return self._services().users.following(
+            sec_uid, count=count, min_cursor=min_cursor, max_cursor=max_cursor
         )
-        return ep_users.parse_user_list_page(data)
 
     def iter_user_following(
         self,
@@ -508,7 +386,7 @@ class UserMixin(_ClientMixinBase):
             ),
             amount=amount,
             max_pages=max_pages,
-            key=_item_key,
+            key=id_key,
         )
 
     def notifications(
@@ -517,12 +395,12 @@ class UserMixin(_ClientMixinBase):
         group_list: str = ep_users.ACTIVITY_NOTICES,
     ) -> dict[str, Any]:
         """Fetch recent likes, comments, and new followers. This clears their unread counts."""
-        return exec_spec(self.http, ep_users.build_notifications(group_list=group_list))
+        return self._services().users.notifications(group_list=group_list)
 
     def notification_counts(self, *, source: int = 1) -> dict[str, Any]:
         """Fetch unread notification counts per group via `/api/notice/count/` (live-verified)."""
-        return exec_spec(self.http, ep_users.build_notification_counts(source=source))
+        return self._services().users.notification_counts(source=source)
 
     def account_settings(self) -> dict[str, Any]:
         """Fetch logged-in account settings via /api/user/settings/."""
-        return exec_spec(self.http, ep_users.build_account_settings())
+        return self._services().users.account_settings()

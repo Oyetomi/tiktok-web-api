@@ -1,4 +1,4 @@
-"""Search endpoints (raw and typed)."""
+"""Search Client mixin delegating to `ServiceRegistry.search`."""
 from __future__ import annotations
 
 from collections.abc import Iterator
@@ -6,20 +6,15 @@ from typing import Any
 
 from ..endpoints import discovery as ep_discovery
 from ..pagination import paginate
+from ..services._common import id_key
 from ..types import SearchSuggestion, User, Video
-from ._base import _ClientMixinBase, exec_spec
-
-
-def _id_key(item: Any) -> Any:
-    return getattr(item, "id", item)
+from ._base import _ClientMixinBase
 
 
 class SearchMixin(_ClientMixinBase):
     def search(self, keyword: str, *, cursor: int = 0, count: int = 12) -> dict[str, Any]:
         """General search raw JSON (videos + users + sounds + hashtags)."""
-        return exec_spec(
-            self.http, ep_discovery.build_search_general(keyword, cursor=cursor, count=count)
-        )
+        return self._services().search.general(keyword, cursor=cursor, count=count)
 
     def search_videos(
         self, keyword: str, *, cursor: int = 0, count: int = 12
@@ -42,14 +37,12 @@ class SearchMixin(_ClientMixinBase):
             lambda cur: self.search_videos(keyword, cursor=cur, count=page_size),
             amount=amount,
             max_pages=max_pages,
-            key=_id_key,
+            key=id_key,
         )
 
     def search_users(self, keyword: str, *, cursor: int = 0, count: int = 12) -> dict[str, Any]:
         """User search raw JSON."""
-        return exec_spec(
-            self.http, ep_discovery.build_search_users(keyword, cursor=cursor, count=count)
-        )
+        return self._services().search.users_raw(keyword, cursor=cursor, count=count)
 
     def search_users_typed(
         self, keyword: str, *, cursor: int = 0, count: int = 12
@@ -72,11 +65,9 @@ class SearchMixin(_ClientMixinBase):
             lambda cur: self.search_users_typed(keyword, cursor=cur, count=page_size),
             amount=amount,
             max_pages=max_pages,
-            key=_id_key,
+            key=id_key,
         )
 
     def search_suggest(self, keyword: str) -> list[SearchSuggestion]:
         """Fetch search autocomplete suggestions via `/api/search/general/preview/`."""
-        return ep_discovery.parse_search_suggest(
-            exec_spec(self.http, ep_discovery.build_search_suggest(keyword))
-        )
+        return self._services().search.suggest(keyword)

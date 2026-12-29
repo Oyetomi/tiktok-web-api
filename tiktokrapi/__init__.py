@@ -53,7 +53,7 @@ from .plugins import (
 )
 from .services import AsyncServiceRegistry, ServiceRegistry
 from .settings import ClientSettings, DeviceProfile
-from .signer import HttpSigner, Signer
+from .signer import HttpSigner, NodeSigner, PythonSigner, Signer
 from .types import (
     ActionResult,
     ExploreCategory,
@@ -112,10 +112,12 @@ __all__ = [
     "LiveRoom",
     "MemorySessionStore",
     "ModifyPropertyResult",
+    "NodeSigner",
     "Page",
     "Playlist",
     "Plugin",
     "ProxyPool",
+    "PythonSigner",
     "QRLoginSession",
     "RateLimiterPlugin",
     "RecallMessageResult",
@@ -252,7 +254,15 @@ class Client(
             ts_sign=base.ticket_guard_ts_sign,
         )
         self._owns_signer = signer is None
-        self.signer: SignerProtocol = signer if signer is not None else Signer(self.ua, node_path=node_path)
+        self.signer: SignerProtocol = (
+            signer
+            if signer is not None
+            else (
+                NodeSigner(self.ua, node_path=node_path)
+                if node_path != "node"
+                else Signer(self.ua)
+            )
+        )
         self._plugins: list[Any] = []
 
         def on_change(updated_cookies: dict[str, str]) -> None:
@@ -281,8 +291,11 @@ class Client(
             self.http,
             get_im_host=lambda: self.im_host,
             get_device_id=lambda: self.device_id,
+            get_device=lambda: self.device,
+            get_ua=lambda: self.ua,
         )
         self._sec_uid_cache = self.services.users.sec_uid_cache
+        self._uid_cache = self.services.users.uid_cache
         self._bind_request_defaults()
 
         for plugin in plugins or []:

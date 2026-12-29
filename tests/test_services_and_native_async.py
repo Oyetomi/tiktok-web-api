@@ -457,3 +457,112 @@ def test_native_async_client_services_iterators_im_and_sessionid_login():
             assert ClientSettings.model_validate(ac.get_settings()).im_host == "im-api-va.tiktok.com"
 
     asyncio.run(_run())
+
+
+def test_domain_service_modules_and_client_mixin_delegation():
+    """Verify domain-split service exports and that Client mixins delegate to `client.services`."""
+    from unittest.mock import patch
+
+    from tiktokrapi import DeviceProfile
+    from tiktokrapi.services import (
+        AsyncCommentService,
+        AsyncDirectService,
+        AsyncFeedService,
+        AsyncHashtagService,
+        AsyncInteractService,
+        AsyncLiveService,
+        AsyncMusicService,
+        AsyncSearchService,
+        CommentService,
+        DirectService,
+        FeedService,
+        HashtagService,
+        InteractService,
+        LiveService,
+        MusicService,
+        SearchService,
+        async_,
+        comments,
+        direct,
+        feeds,
+        hashtags,
+        interact,
+        live,
+        music,
+        search,
+        sync,
+        users,
+    )
+
+    assert users.UserService is UserService is sync.UserService
+    assert users.AsyncUserService is AsyncUserService is async_.AsyncUserService
+    assert feeds.FeedService is FeedService is sync.FeedService
+    assert feeds.AsyncFeedService is AsyncFeedService is async_.AsyncFeedService
+    assert comments.CommentService is CommentService is sync.CommentService
+    assert comments.AsyncCommentService is AsyncCommentService is async_.AsyncCommentService
+    assert interact.InteractService is InteractService is sync.InteractService
+    assert interact.AsyncInteractService is AsyncInteractService is async_.AsyncInteractService
+    assert search.SearchService is SearchService is sync.SearchService
+    assert search.AsyncSearchService is AsyncSearchService is async_.AsyncSearchService
+    assert hashtags.HashtagService is HashtagService is sync.HashtagService
+    assert hashtags.AsyncHashtagService is AsyncHashtagService is async_.AsyncHashtagService
+    assert music.MusicService is MusicService is sync.MusicService
+    assert music.AsyncMusicService is AsyncMusicService is async_.AsyncMusicService
+    assert direct.DirectService is DirectService is sync.DirectService
+    assert direct.AsyncDirectService is AsyncDirectService is async_.AsyncDirectService
+    assert live.LiveService is LiveService is sync.LiveService
+    assert live.AsyncLiveService is AsyncLiveService is async_.AsyncLiveService
+
+    c = Client(signer=_FakeSigner(), warmup=False)
+    try:
+        assert c._sec_uid_cache is c.services.users.sec_uid_cache
+        assert c._uid_cache is c.services.users.uid_cache
+
+        with (
+            patch.object(c.services.users, "account_info", return_value={"message": "ok"}) as m_acc,
+            patch.object(c.services.feeds, "fyp", return_value=[]) as m_fyp,
+            patch.object(c.services.comments, "delete", return_value={"status_code": 0}) as m_cdel,
+            patch.object(c.services.interact, "like", return_value={"status_code": 0}) as m_like,
+            patch.object(c.services.interact, "delete_video", return_value={"status_code": 0}) as m_vdel,
+            patch.object(c.services.interact, "visibility", return_value={"status_code": 0}) as m_vis,
+            patch.object(c.services.search, "suggest", return_value=[]) as m_sug,
+            patch.object(c.services.hashtags, "detail", return_value={"ok": 1}) as m_ht,
+            patch.object(c.services.music, "detail", return_value={"ok": 2}) as m_mu,
+            patch.object(c.services.direct, "relations", return_value={"ok": 3}) as m_dm,
+            patch.object(c.services.live, "check_alive", return_value={"1": True}) as m_live,
+        ):
+            assert c.account_info() == {"message": "ok"}
+            assert c.fyp(count=4) == []
+            assert c.comment_delete(cid="9", aweme_id="10") == {"status_code": 0}
+            assert c.like("10", check=True) == {"status_code": 0}
+            assert c.delete_video("10", check=True) == {"status_code": 0}
+            assert c.visibility("10", visibility=2, check=True) == {"status_code": 0}
+            assert c.search_suggest("cats") == []
+            assert c.hashtag_detail("fyp") == {"ok": 1}
+            assert c.music_detail("77") == {"ok": 2}
+            assert c.direct_relations(count=5) == {"ok": 3}
+            assert c.live_check_alive("1") == {"1": True}
+
+            m_acc.assert_called_once_with()
+            m_fyp.assert_called_once_with(count=4)
+            m_cdel.assert_called_once_with(cid="9", aweme_id="10", check=False)
+            m_like.assert_called_once_with("10", check=True)
+            m_vdel.assert_called_once_with("10", check=True)
+            m_vis.assert_called_once_with("10", visibility=2, check=True)
+            m_sug.assert_called_once_with("cats")
+            m_ht.assert_called_once_with("fyp")
+            m_mu.assert_called_once_with("77", language="en")
+            m_dm.assert_called_once_with(
+                count=5, min_time=0, max_time=0, source="share", with_fstatus=1
+            )
+            m_live.assert_called_once_with("1")
+
+        # Live runtime updates on Client propagate to services
+        c.set_device(DeviceProfile(ua="CustomUA/2.0", app_language="fr-FR"))
+        c.im_host = "im-api-eu.tiktok.com"
+        c.device_id = "9999999999999999999"
+        assert c.services.direct._im_host(None) == "im-api-eu.tiktok.com"
+        assert c.services.direct._device_id() == "9999999999999999999"
+        assert c.services.live._device_id() == "9999999999999999999"
+    finally:
+        c.close()
