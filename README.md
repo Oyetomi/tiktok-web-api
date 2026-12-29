@@ -6,53 +6,81 @@
 [![Visitors](https://raw.githubusercontent.com/Oyetomi/tiktok-web-api/stats/visitors.svg)](https://github.com/Oyetomi/tiktok-web-api/tree/stats)
 [![Downloads](https://raw.githubusercontent.com/Oyetomi/tiktok-web-api/stats/downloads.svg)](https://github.com/Oyetomi/tiktok-web-api/tree/stats)
 
-Unofficial TikTok web API client for Python, in the style of [instagrapi](https://github.com/subzeroid/instagrapi).
+**Read TikTok from Python, your terminal, or your browser. No login, no browser automation, no API key.**
 
-`tiktokrapi` talks to the same endpoints as tiktok.com. It returns typed Pydantic models, persists sessions to a single settings file, and covers users, videos, comments, search, hashtags, sounds, direct messages, LIVE rooms, and uploads. Requests go out over plain HTTP through `curl_cffi` with a built-in pure-Python `X-Bogus` + `X-Gnarly` signer, so neither a browser nor Node.js is required at runtime.
+`tiktokrapi` is an unofficial client, in the style of [instagrapi](https://github.com/subzeroid/instagrapi). It looks up profiles, videos, comments, search, hashtags, sounds, and effects, follows LIVE streams as they happen, downloads videos and photos, and reports on how a creator or your own account is doing. It talks to the same endpoints as tiktok.com and returns typed Pydantic models. Requests are signed in pure Python, so neither a browser nor Node.js is needed.
 
-Web API automation is fragile: TikTok can change endpoints, signatures, and rate limits at any time. This project is best suited to testing, research, and controlled automation of accounts you own. Where TikTok's [official APIs](https://developers.tiktok.com/) cover your use case, prefer them.
+It can also like, comment, post, and send messages. **Those actions are experimental:** TikTok sometimes answers "OK" without doing anything, and it can lock an account that acts through a script. See [what has been confirmed](#live-verification-status).
+
+TikTok can change its endpoints, signatures, and rate limits at any time, so expect things to break now and then. Where TikTok's [official APIs](https://developers.tiktok.com/) cover your use case, prefer them.
 
 **Contents:** [Installation](#installation) · [Quick Start](#quick-start) · [Logging In](#logging-in) · [Session Persistence](#session-persistence) · [Typical Tasks](#typical-tasks) · [Web App](#web-app) · [Command Line](#command-line) · [API Reference](#api-reference) · [Errors](#error-handling) · [Configuration](#configuration) · [Async](#async-client) · [Plugins](#plugins) · [Status](#live-verification-status) · [Development](#development)
 
-[![The creator report for @duolingo in the web app: typical views, breakouts, a chart of every post, and the covers of the posts that took off](docs/app-creator.webp)](#web-app)
+[![The creator report for @duolingo in the web app: typical views, breakouts, a chart of every post, and the covers of the posts that took off](https://raw.githubusercontent.com/Oyetomi/tiktok-web-api/main/docs/app-creator.webp)](#web-app)
 
 <p align="center"><em><code>tiktokrapi app</code>: creator reports and LIVE in your browser, with no login. <a href="https://oyetomi.github.io/tiktok-web-api/"><b>Try the demo</b></a> or <a href="#web-app">read more</a>.</em></p>
 
 ## Features
 
+### Read TikTok
+
 * Anonymous reads with no login or configuration
-* Login by QR code, password, email code, `sessionid`, or an already logged-in Chrome/Brave session
-* Email 2FA through a callback or an IMAP inbox poller
-* One `settings.json` per account, holding cookies, device profile, and signing keys
 * Typed `User`, `Video`, `Comment`, `Music`, `HashtagDetail`, `Playlist`, `ExploreCategory`, `SearchSuggestion`, and `LiveRoom` models with defensive coercion
-* `iter_*` auto-paginators with stuck-cursor and deduplication guards
-* Automatic HTML hydration fallbacks for `user_detail()` and `video_info()`, plus `/api/creator/item_list/` fallback for `user_posts()`
-* Explore categories and feeds, playlist listings and playlist videos, search autocomplete, and TikTok LIVE room lookup / search
+* Explore categories and feeds, playlists, effects, and search autocomplete
 * Accepts `@username`, `#hashtag`, full video URLs, and `vm.tiktok.com` short links
-* Atomic streaming video, sound, and photo-carousel downloads (plus batch downloads with `--archive`)
+* Atomic streaming video, sound, and photo-carousel downloads, plus batch downloads with `--archive`
 * Subtitles and plain-text transcripts
-* Disk-streamed video upload with auto hashtag/mention extraction, visibility, scheduling, and comment/duet/stitch controls
+* `iter_*` auto-paginators with stuck-cursor and deduplication guards
+* Automatic fallbacks for `user_detail()`, `video_info()`, and `user_posts()` when TikTok refuses the usual request
+
+### Follow a LIVE
+
+* Chat, gifts, likes, follows, and viewer numbers as they happen, with simple event handlers
+* Reconnects by itself, fetches what was missed, and tells you when the LIVE ends
+
+### App and command line
+
+* `tiktokrapi app`: creator reports and a LIVE view in your browser ([try the demo](https://oyetomi.github.io/tiktok-web-api/))
+* A full `tiktokrapi` command-line tool for browsing, batch downloads, and `doctor`, with `--json` output
+
+### Your own account
+
+* Login by QR code, password, email code, `sessionid`, or an already logged-in Chrome/Brave session, with email 2FA
+* TikTok Studio analytics for your account and posts
+* Notifications, saved posts, collections, follow requests, and blocked accounts
+* Direct messages as they arrive
+* One `settings.json` per account, holding cookies, device profile, and signing keys
+
+### Actions (experimental)
+
+TikTok may ignore these or restrict the account, so try them on a spare one first.
+
+* Video upload with hashtags, mentions, visibility, scheduling, and comment/duet/stitch controls
 * Photo posts of up to 35 pictures, with a title, cover, and sound
 * Likes, follows, favorites, and comments, with a check that tells you when TikTok [quietly drops one](#live-verification-status)
-* Direct messages: receive them live, send text, posts, and pictures, react, and unsend
+* Sending direct messages, reacting, and unsending
 * The private/public switch, blocking, and answering follow requests
-* TikTok Studio analytics for your account and posts, plus your collections, follow requests, and blocked accounts
-* Per-client proxy, locale, device profiles (Mac, Windows, Linux, Android, iOS), and request pacing
-* Proxy pools, 429/5xx/network retries, centralized `handle_exception` recovery, pluggable session storage, `RateLimiterPlugin`, `DebugRecorderPlugin`, and `HttpSigner`
-* Composable `client.services` (`users`, `feeds`, `comments`, `interact`, `search`, `hashtags`, `music`, `direct`, `live`, `analytics`, `account`) backed by shared Sans-I/O `endpoints/`
-* Native `AsyncClient` powered directly by `curl_cffi.requests.AsyncSession`
+
+### Under the hood
+
+* Native `AsyncClient` powered by `curl_cffi.requests.AsyncSession`
+* Proxy pools, 429/5xx/network retries, request pacing, locale, and device profiles (Mac, Windows, Linux, Android, iOS)
 * Automatic `msToken` rotation, with one refresh and retry when a request is rejected
-* A local web app, `tiktokrapi app`, with creator reports and a LIVE view
-* A full `tiktokrapi` command-line tool (browse, save/batch download, actions, upload, DM, and `doctor`)
+* Plugins, pluggable session storage, centralized `handle_exception` recovery, and `HttpSigner` for remote signing
+* Composable `client.services` (`users`, `feeds`, `comments`, `interact`, `search`, `hashtags`, `music`, `direct`, `live`, `analytics`, `account`) backed by shared Sans-I/O `endpoints/`
 
 ## Installation
 
-Requires **Python 3.10+**. The package is not on PyPI, so install it from source:
+Requires **Python 3.10+**.
 
 ```bash
-git clone https://github.com/Oyetomi/tiktok-web-api.git
-cd tiktok-web-api
-pip install -e .
+pip install tiktokrapi
+```
+
+For the newest changes that aren't released yet:
+
+```bash
+pip install git+https://github.com/Oyetomi/tiktok-web-api
 ```
 
 Signing (`X-Bogus` + `X-Gnarly`) is built in using pure Python (`tiktokrapi.signer.Signer`) — no Node.js runtime or external JS bundles are needed. To swap in a custom signer, pass `Client(signer=...)`, use `HttpSigner` for a remote signing service, or use `NodeSigner` with your own JS modules.
@@ -69,9 +97,9 @@ Optional extras:
 
 | Extra | Adds | Needed for |
 |---|---|---|
-| `.[dev]` | pytest, ruff, mypy | Running tests and lint |
-| `.[browser]` | Playwright | The standalone Playwright login in `tiktokrapi.auth.login` |
-| `.[captcha]` | OpenCV, NumPy | The local slider helper in `tiktokrapi.auth.slider` |
+| `tiktokrapi[dev]` | pytest, ruff, mypy | Running tests and lint |
+| `tiktokrapi[browser]` | Playwright | The standalone Playwright login in `tiktokrapi.auth.login` |
+| `tiktokrapi[captcha]` | OpenCV, NumPy | The local slider helper in `tiktokrapi.auth.slider` |
 
 `Client.login()` does not need any of these extras.
 
@@ -305,7 +333,7 @@ for comment in cl.iter_comments(video.id, amount=50):
         replies, cursor, has_more = cl.comment_replies(video.id, comment.cid)
 ```
 
-### Like, follow, and comment (*login*)
+### Like, follow, and comment (*login*, experimental)
 
 ```python
 cl.like(video.id)
@@ -318,7 +346,8 @@ Action methods return TikTok's raw JSON. By default a rejected action does not r
 
 TikTok can also answer "OK" and quietly drop the action. With `check=True`, `follow`, `unfollow`, `like`, `unlike`, and `comment` raise `ActionBlocked` when that happens. The commands always check.
 
-> **Use actions sparingly.** In our last test, TikTok ended the account's login moments after one like, one favorite, and one comment sent through the library.
+> [!WARNING]
+> **Actions can cost you your account.** After one like, one favorite, and one comment sent through the library, TikTok ended the login, and its app warned that the account may be at risk and asked for a new password. Only try actions on an account you can afford to lose.
 
 ### Upload a video (*login*)
 
@@ -440,7 +469,7 @@ This opens a page in your browser. It runs on your own computer, and nothing els
 * **Creators:** type a username to see how their latest 60 posts did. It starts with what stands out, in a few sentences, then shows the posts that took off, how people reacted, when the creator posts, and which times, lengths, sounds, and hashtags go with more views. You can put two creators side by side, or save a report as a picture.
 * **LIVE:** type a username to follow a LIVE, with viewers, chat, and gifts on one timeline.
 
-![The LIVE screen: viewers, chat, and gifts on one timeline, with the chat and top gifters below](docs/app-live.webp)
+![The LIVE screen: viewers, chat, and gifts on one timeline, with the chat and top gifters below](https://raw.githubusercontent.com/Oyetomi/tiktok-web-api/main/docs/app-live.webp)
 
 *The LIVE screen, with example data.*
 
@@ -945,6 +974,8 @@ Last checked against TikTok on **2026-12-30**.
 ## Development
 
 ```bash
+git clone https://github.com/Oyetomi/tiktok-web-api.git
+cd tiktok-web-api
 pip install -e ".[dev]"
 pytest tests/
 ruff check tiktokrapi/ tests/
@@ -960,7 +991,7 @@ npm run build
 
 `npm run build:demo` builds [the demo](https://oyetomi.github.io/tiktok-web-api/) into `web/out-demo/`. It uses the saved examples in `web/demo/` and never contacts TikTok. Every push to `main` that changes `web/` publishes it.
 
-Issues and pull requests are welcome. When reporting a bug, include the method you called and the full exception, and remove any cookies, tokens, or account details first.
+Every release is described in the [changelog](https://github.com/Oyetomi/tiktok-web-api/blob/main/CHANGELOG.md). Issues and pull requests are welcome. When reporting a bug, include the method you called and the full exception, and remove any cookies, tokens, or account details first.
 
 ## Disclaimer
 
@@ -968,4 +999,4 @@ This project is not affiliated with, endorsed by, or sponsored by TikTok or Byte
 
 ## License
 
-Distributed under the [MIT License](LICENSE). The pure-Python `X-Gnarly` implementation in [`tiktokrapi/signer/xgnarly.py`](tiktokrapi/signer/xgnarly.py) is ported from JavaScript code based on [carcabot/tiktok-xgnarly-decoded](https://github.com/carcabot/tiktok-xgnarly-decoded) (MIT License; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+Distributed under the [MIT License](https://github.com/Oyetomi/tiktok-web-api/blob/main/LICENSE). The pure-Python `X-Gnarly` implementation in [`tiktokrapi/signer/xgnarly.py`](tiktokrapi/signer/xgnarly.py) is ported from JavaScript code based on [carcabot/tiktok-xgnarly-decoded](https://github.com/carcabot/tiktok-xgnarly-decoded) (MIT License; see [THIRD_PARTY_NOTICES.md](https://github.com/Oyetomi/tiktok-web-api/blob/main/THIRD_PARTY_NOTICES.md)).

@@ -94,7 +94,7 @@ COMMANDS: dict[str, list[tuple[str, str, str]]] = {
         ("music", "<id>", "Save a sound as MP3 (or --videos to list posts)"),
         ("transcript", "<link>", "Print what is said in a video"),
     ],
-    "Actions": [
+    "Actions (experimental)": [
         ("upload", "<files>", "Publish a video, or up to 35 photos as one post"),
         ("delete", "<link>", "Delete one of your videos"),
         ("visibility", "<link> <lvl>", "Change video visibility (public|friends|private)"),

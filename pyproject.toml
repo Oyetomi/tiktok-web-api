@@ -1,15 +1,35 @@
 [project]
 name = "tiktokrapi"
 version = "0.1.0"
-description = "Modern TikTok web API — instagrapi-style, pure Python"
+description = "Unofficial TikTok client: read profiles, videos, search, LIVE, and analytics from Python, the terminal, or your browser"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+authors = [{ name = "Oyetomi" }]
+keywords = ["tiktok", "tiktok-api", "tiktok-downloader", "tiktok-live", "tiktok-scraper", "analytics", "instagrapi"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Environment :: Web Environment",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Internet :: WWW/HTTP",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
 dependencies = [
     "curl-cffi>=0.17",
     "pydantic>=2.5",
     "httpx>=0.27",
+    "requests>=2.31",
     "requests-auth-aws-sigv4>=0.7",
     "cryptography>=42.0",
 ]
@@ -19,6 +39,12 @@ dev = ["pytest>=8", "pytest-asyncio", "ruff", "mypy"]
 browser = ["playwright>=1.40"]
 captcha = ["opencv-python-headless>=4.8", "numpy>=1.24"]
 all = ["playwright>=1.40", "opencv-python-headless>=4.8", "numpy>=1.24"]
+
+[project.urls]
+Homepage = "https://github.com/Oyetomi/tiktok-web-api"
+Demo = "https://oyetomi.github.io/tiktok-web-api/"
+Changelog = "https://github.com/Oyetomi/tiktok-web-api/blob/main/CHANGELOG.md"
+Issues = "https://github.com/Oyetomi/tiktok-web-api/issues"
 
 [project.scripts]
 tiktokrapi = "tiktokrapi.cli:main"
@@ -39,7 +65,8 @@ exclude = [
 ]
 
 [tool.hatch.build.targets.sdist]
-only-include = ["tiktokrapi", "tests", "web", "THIRD_PARTY_NOTICES.md"]
+only-include = ["tiktokrapi", "tests", "web", "CHANGELOG.md", "THIRD_PARTY_NOTICES.md"]
+exclude = ["web/demo/*/"]  # the demo's pictures
 
 [tool.ruff]
 line-length = 100
