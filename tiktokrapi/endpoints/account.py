@@ -14,6 +14,7 @@ def build_set_private(private: bool, *, csrf_token: str = "") -> RequestSpec:
     return RequestSpec(
         path="/api/privacy/user/settings/update/v1",
         method="POST",
+        cleanup=private,
         params=form,
         body=urlencode(form),
         content_type="application/x-www-form-urlencoded",
@@ -25,6 +26,7 @@ def build_block_user(sec_user_id: str, *, block: bool) -> RequestSpec:
     return RequestSpec(
         path="/api/user/block/",
         method="POST",
+        cleanup=block,
         params={"sec_user_id": sec_user_id, "block_type": int(block), "source": 3},
         from_page="user",
     )

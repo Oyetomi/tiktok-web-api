@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -130,6 +131,23 @@ class DeviceProfile(BaseModel):
         )
 
 
+def account_id(cookies: dict[str, str]) -> str:
+    """The numeric ID of the logged-in account, which stays the same across logins. "" when unknown."""
+    found = re.match(r"(\d{5,})(?:%3A|:)", cookies.get("multi_sids", ""), re.IGNORECASE)
+    return found[1] if found else ""
+
+
+class ActionHistory(BaseModel):
+    """What an account did in the last day, and whether it is taking a break. Times are Unix seconds."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    times: list[float] = Field(default_factory=list)
+    paused_until: float = 0.0
+    paused_because: str = ""
+    pause_changed: float = 0.0
+
+
 class ClientSettings(BaseModel):
     """Serializable per-account client state (instagrapi-style settings.json)."""
 
@@ -147,6 +165,7 @@ class ClientSettings(BaseModel):
     ticket_guard_private_key_pem: str | None = None
     ticket_guard_ticket: str = ""
     ticket_guard_ts_sign: str = ""
+    actions: ActionHistory = Field(default_factory=ActionHistory)
 
     def dump(self, path: str | Path) -> Path:
         """Atomically persist settings to JSON."""

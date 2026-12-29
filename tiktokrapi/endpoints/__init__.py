@@ -23,6 +23,8 @@ class RequestSpec:
     sign: bool = True
     body: str | None = None
     content_type: str | None = None
+    cleanup: bool = False
+    """Takes something back or makes it private, so no action limit may stop it."""
 
 
 __all__ = ["RequestSpec"]

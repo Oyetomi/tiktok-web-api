@@ -125,6 +125,8 @@ INBOX_CATEGORY_STRANGER_REQUEST = 2
 INBOX_CATEGORY_STRANGER_FILTERED = 3
 
 # FilterReason (`classes41.dex`, X.1OqQ)
+RECEIVER_REFUSES = "receiver_permission_off"
+
 FILTER_REASON_NONE = 0
 FILTER_REASON_RISK = 1
 FILTER_REASON_KEYWORD = 2
@@ -741,16 +743,23 @@ class SendMessageResult:
         return self.check_code != 0 or self.status != 0
 
     @property
+    def refused_by_receiver(self) -> bool:
+        """The other person's privacy settings stopped the message, not a limit on this account."""
+        return self.refused and self._notice()[0] == RECEIVER_REFUSES
+
+    def _notice(self) -> tuple[str, str]:
+        with contextlib.suppress(ValueError, AttributeError):
+            info = json.loads(self.check_message).get("status_msg") or {}
+            return str(info.get("notice_code") or ""), str((info.get("msg_content") or {}).get("tips") or "")
+        return "", ""
+
+    @property
     def refusal(self) -> str:
         """Why the message was rejected, in plain words. Empty when it was sent."""
         if not self.refused:
             return ""
-        notice, tips = "", ""
-        with contextlib.suppress(ValueError, AttributeError):
-            info = json.loads(self.check_message).get("status_msg") or {}
-            notice = str(info.get("notice_code") or "")
-            tips = str((info.get("msg_content") or {}).get("tips") or "")
-        if notice == "receiver_permission_off":
+        notice, tips = self._notice()
+        if notice == RECEIVER_REFUSES:
             return "This person doesn't accept messages from you."
         if "{{" in tips:  # the app puts a link here, in the middle of the next sentence
             tips = tips.split("{{")[0].rpartition(". ")[0] + "."

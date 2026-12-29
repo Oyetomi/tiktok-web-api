@@ -45,6 +45,7 @@ from .mixins.music import MusicMixin
 from .mixins.search import SearchMixin
 from .mixins.upload import UploadMixin, extract_caption_tags
 from .mixins.user import UserMixin
+from .pacing import DEFAULT_LIMITS, ActionLimits, ActionPacer, saved_history
 from .plugins import (
     DebugRecorderPlugin,
     FileSessionStore,
@@ -58,7 +59,7 @@ from .plugins import (
     SignerProtocol,
 )
 from .services import AsyncServiceRegistry, ServiceRegistry
-from .settings import ClientSettings, DeviceProfile
+from .settings import ActionHistory, ClientSettings, DeviceProfile
 from .signer import HttpSigner, NodeSigner, PythonSigner, Signer
 from .types import (
     AccountAnalytics,
@@ -99,9 +100,11 @@ from .webcast_proto import (
     encode_push_frame,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
+    "ActionLimits",
+    "ActionPacer",
     "AccountAnalytics",
     "ActionResult",
     "AnalyticsPoint",
@@ -240,6 +243,7 @@ class Client(
         proxy: str | None = None,
         proxy_pool: ProxyPool | None = None,
         delay_range: tuple[float, float] | None = None,
+        action_limits: ActionLimits | None = DEFAULT_LIMITS,
         max_retries: int = 0,
         backoff_base: float = 1.0,
         im_host: str | None = None,
@@ -319,6 +323,10 @@ class Client(
             verify_fp=self.verify_fp,
             odin_id=self.odin_id or None,
         )
+        self.actions = ActionPacer(
+            action_limits, base.actions, load=self._saved_actions, save=lambda: self._persist_state(merge=False)
+        )
+        self.http.actions = self.actions
         self.cookies = self.http.cookies
         self.services = ServiceRegistry.from_http(
             self.http,
@@ -337,7 +345,13 @@ class Client(
         if warmup:
             self._warmup()
 
-    def _persist_state(self) -> None:
+    def _saved_actions(self) -> ActionHistory | None:
+        """What other scripts using the same login have done since."""
+        return saved_history(self.store.load(), self.http.cookies) if self.store is not None else None
+
+    def _persist_state(self, *, merge: bool = True) -> None:
+        if merge:
+            self.actions.sync()
         if self.store is not None:
             self.store.save(ClientSettings.model_validate(self.get_settings()))
         elif self.settings_path:
@@ -455,6 +469,7 @@ class Client(
         save_settings: str | Path | None = None,
         proxy: str | None = None,
         delay_range: tuple[float, float] | None = None,
+        action_limits: ActionLimits | None = DEFAULT_LIMITS,
         node_path: str = "node",
         require_sessionid: bool = True,
         warmup: bool = False,
@@ -472,6 +487,7 @@ class Client(
             settings=settings,
             proxy=proxy,
             delay_range=delay_range,
+            action_limits=action_limits,
             node_path=node_path,
             settings_path=settings_path,
             warmup=warmup,
@@ -484,6 +500,7 @@ class Client(
         *,
         proxy: str | None = None,
         delay_range: tuple[float, float] | None = None,
+        action_limits: ActionLimits | None = DEFAULT_LIMITS,
         node_path: str = "node",
         persist: bool = True,
         warmup: bool = True,
@@ -495,6 +512,7 @@ class Client(
             settings=settings,
             proxy=proxy,
             delay_range=delay_range,
+            action_limits=action_limits,
             node_path=node_path,
             settings_path=p if persist else None,
             warmup=warmup,
@@ -511,6 +529,7 @@ class Client(
         odin_id: str | None = None,
         proxy: str | None = None,
         delay_range: tuple[float, float] | None = None,
+        action_limits: ActionLimits | None = DEFAULT_LIMITS,
         node_path: str = "node",
         persist: bool = True,
         ua: str | None = None,
@@ -531,6 +550,7 @@ class Client(
             odin_id=odin_id,
             proxy=proxy,
             delay_range=delay_range,
+            action_limits=action_limits,
             ua=ua,
             node_path=node_path,
             settings_path=p if (persist and is_settings_file) else None,

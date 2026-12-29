@@ -58,6 +58,7 @@ TikTok may ignore these or restrict the account, so try them on a spare one firs
 * Video upload with hashtags, mentions, visibility, scheduling, and comment/duet/stitch controls
 * Photo posts of up to 35 pictures, with a title, cover, and sound
 * Likes, follows, favorites, and comments, with a check that tells you when TikTok [quietly drops one](#live-verification-status)
+* Built-in [pauses and limits](#action-limits) that stop at the first warning from TikTok
 * Sending direct messages, reacting, and unsending
 * The private/public switch, blocking, and answering follow requests
 
@@ -346,8 +347,10 @@ Action methods return TikTok's raw JSON. By default a rejected action does not r
 
 TikTok can also answer "OK" and quietly drop the action. With `check=True`, `follow`, `unfollow`, `like`, `unlike`, and `comment` raise `ActionBlocked` when that happens. The commands always check.
 
+Actions wait 30 to 90 seconds for each other, so a script that likes five videos takes a few minutes. See [Action limits](#action-limits).
+
 > [!WARNING]
-> **Actions can cost you your account.** After one like, one favorite, and one comment sent through the library, TikTok ended the login, and its app warned that the account may be at risk and asked for a new password. Only try actions on an account you can afford to lose.
+> **Actions can cost you your account.** After one like, one favorite, and one comment sent through the library, TikTok ended the login, and its app warned that the account may be at risk and asked for a new password. [Action limits](#action-limits) lower that risk but do not remove it, so only try actions on an account you can afford to lose.
 
 ### Upload a video (*login*)
 
@@ -531,6 +534,7 @@ tiktokrapi collections                      # your collections (or @user, or a c
 tiktokrapi follow-requests                  # people waiting for you (--accept <name>, --decline <name>)
 tiktokrapi blocked                          # accounts you have blocked
 tiktokrapi privacy private                  # or public: who can follow and watch you
+tiktokrapi limits                           # how many actions are left, and any pause
 tiktokrapi doctor --online                  # check Python, signer health, and session validity
 ```
 
@@ -774,6 +778,7 @@ except TikTokError as e:
 | `MessagesDisconnected` | The connection for direct messages was lost and could not be restored (a kind of `NetworkError`) |
 | `NotLive` | The user or room is not LIVE (a kind of `NotFound`) |
 | `ActionBlocked` | TikTok rejected or dropped an action called with `check=True`, or did not deliver a message |
+| `ActionPaused` | The library held an action back because of the [action limits](#action-limits); nothing was sent |
 | `PrivateAccount` | The account or video is private |
 | `SignatureError` | The response was still empty after a token refresh and retry |
 | `NotFound` | The user, video, sound, or hashtag does not exist, or a video has no subtitles |
@@ -798,7 +803,44 @@ cl = Client(
 cl.set_locale("en-GB", region="GB", tz_name="Europe/London")
 ```
 
-There is no delay by default. Set `delay_range` for anything beyond a few requests.
+Reading has no delay by default. Set `delay_range` for anything beyond a few requests.
+
+### Action limits
+
+Anything that changes something on TikTok (likes, follows, favorites, comments, reposts, posts, and messages) is slowed down by default:
+
+| Rule | Default |
+|---|---|
+| Pause between two actions | 30 to 90 seconds, picked at random |
+| Actions an hour | 15 |
+| Actions in 24 hours | 60 |
+| Break after a warning from TikTok | 24 hours |
+
+An action called too early waits for its turn. One that is over a limit, or falls in a break, raises `ActionPaused` and is not sent. A break starts when TikTok drops or refuses an action, asks for a CAPTCHA, answers that there were too many requests, or ends the login soon after other actions. A post that doesn't exist, or a person who doesn't accept your messages, does not start one.
+
+```python
+from tiktokrapi import ActionLimits, Client
+from tiktokrapi.exceptions import ActionPaused
+
+cl = Client.from_settings(
+    "settings.json",
+    action_limits=ActionLimits(gap=(60, 180), per_hour=10, per_day=30),   # None turns them off
+)
+try:
+    cl.like(video_id)
+except ActionPaused as e:
+    print(e, e.until, e.reason)
+
+cl.actions.paused_until   # a datetime, or None
+cl.actions.resume()       # end a break early
+```
+
+* **Saved with the login:** the history is kept in `settings.json`, so it also holds across scripts, commands, and new logins to the same account. A client that doesn't save its settings only remembers its own actions.
+* **Taking something back always works:** deleting, unsending, making something private, and blocking keep their distance from other actions, but no limit or break stops them.
+* **Not counted:** marking messages as read, the typing indicator, and opening a conversation.
+* **From the command line:** `tiktokrapi limits` shows what is left, and `tiktokrapi limits --resume` ends a break.
+
+TikTok does not publish its limits, so these numbers are careful guesses and no guarantee.
 
 ### Retries and proxy pools
 
@@ -930,6 +972,7 @@ tiktokrapi/
 ├── services/        Composable dependency-injected sync & async domain services
 ├── pagination.py    Shared sync & async paginators with stuck-cursor and dedupe guards
 ├── cache.py         Bounded thread-safe LRU+TTL cache
+├── pacing.py        ActionLimits and ActionPacer: pauses, limits, and breaks for actions
 ├── plugins.py       Plugin, RateLimiterPlugin, DebugRecorderPlugin, ProxyPool, SessionStore
 ├── settings.py      DeviceProfile presets (Mac/Win/Linux/Android/iOS) and ClientSettings
 ├── types.py         Defensive Pydantic v2 models

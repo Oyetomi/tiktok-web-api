@@ -10,6 +10,7 @@ Supports two modes transparently:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import json
 from collections.abc import AsyncIterator, Callable, Iterable, Sequence
@@ -24,6 +25,7 @@ from .auth.ticketguard import TicketGuard
 from .endpoints import users as ep_users
 from .im_proto import IMResponse
 from .live import AsyncDirectListener, AsyncLiveListener
+from .pacing import DEFAULT_LIMITS, ActionLimits, ActionPacer, saved_history
 from .plugins import (
     FileSessionStore,
     ProxyPool,
@@ -32,7 +34,7 @@ from .plugins import (
     SignerProtocol,
 )
 from .services.async_ import AsyncServiceRegistry
-from .settings import ClientSettings, DeviceProfile
+from .settings import ActionHistory, ClientSettings, DeviceProfile
 from .signer import NodeSigner, Signer
 from .types import (
     AccountAnalytics,
@@ -79,6 +81,7 @@ class AsyncClient:
         proxy: str | None = None,
         proxy_pool: ProxyPool | None = None,
         delay_range: tuple[float, float] | None = None,
+        action_limits: ActionLimits | None = DEFAULT_LIMITS,
         max_retries: int = 0,
         backoff_base: float = 1.0,
         im_host: str | None = None,
@@ -169,6 +172,10 @@ class AsyncClient:
             verify_fp=self.verify_fp,
             odin_id=self.odin_id or None,
         )
+        self.actions = ActionPacer(
+            action_limits, base.actions, load=self._saved_actions, save=lambda: self._persist_state(merge=False)
+        )
+        self.http.actions = self.actions
         self.cookies = self.http.cookies
         self.services = AsyncServiceRegistry.from_http(
             self.http,
@@ -344,9 +351,15 @@ class AsyncClient:
 
     # --- Configuration, plugins & lifecycle -------------------------------------------------
 
-    def _persist_state(self) -> None:
+    def _saved_actions(self) -> ActionHistory | None:
+        """What other scripts using the same login have done since."""
+        return saved_history(self.store.load(), self.http.cookies) if self.store is not None else None
+
+    def _persist_state(self, *, merge: bool = True) -> None:
         from . import _atomic_write_session
 
+        if merge:
+            self.actions.sync()
         if self.store is not None:
             self.store.save(ClientSettings.model_validate(self.get_settings()))
         elif self.settings_path:
@@ -473,6 +486,7 @@ class AsyncClient:
             ticket_guard_private_key_pem=self.ticket_guard.private_key_pem,
             ticket_guard_ticket=self.ticket_guard.ticket,
             ticket_guard_ts_sign=self.ticket_guard.ts_sign,
+            actions=self.actions.history,
         ).model_dump(mode="json")
 
     def set_settings(self, settings: dict[str, Any] | ClientSettings) -> ClientSettings:
@@ -487,6 +501,10 @@ class AsyncClient:
         self.device_id = parsed.device_id
         self.verify_fp = parsed.verify_fp or self.cookies.get("s_v_web_id", "")
         self.odin_id = parsed.odin_id
+        if saved_history(parsed, self.http.cookies) is None:  # another account, with its own history
+            self.actions.history = parsed.actions.model_copy(deep=True)
+        else:
+            self.actions.merge(parsed.actions)
         self.delay_range = parsed.delay_range
         self.im_host = parsed.im_host
         self.ticket_guard = TicketGuard(
@@ -508,6 +526,9 @@ class AsyncClient:
     def dump_settings(self, path: str | Path) -> Path:
         if self._sync_adapter is not None:
             return self._sync_adapter.dump_settings(path)
+        if Path(path).exists():  # keep the history of an account that is logging in again
+            with contextlib.suppress(OSError, ValueError):
+                self.actions.merge(saved_history(ClientSettings.load(path), self.http.cookies))
         return ClientSettings.model_validate(self.get_settings()).dump(path)
 
     def load_settings(self, path: str | Path) -> ClientSettings:
@@ -565,6 +586,7 @@ class AsyncClient:
                 signer=self.signer,
                 warmup=False,
             )
+            bridge.actions = bridge.http.actions = self.actions  # one account, one history
             try:
                 res = getattr(bridge, fn_name)(*args, **kwargs)
                 return res, bridge.get_settings()

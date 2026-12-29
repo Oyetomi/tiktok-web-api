@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from ..auth.ticketguard import TicketGuard
     from ..http import HttpClient
     from ..im_proto import MediaUploadConfig
+    from ..pacing import ActionPacer
     from ..plugins import SignerProtocol
     from ..services.sync import ServiceRegistry
     from ..settings import ClientSettings, DeviceProfile
@@ -31,12 +32,13 @@ class _ClientMixinBase:
         im_host: str
         proxy: str | None
         delay_range: tuple[float, float] | None
+        actions: ActionPacer
         cookies: dict[str, str]
         signer: SignerProtocol
         ticket_guard: TicketGuard
 
         def _warmup(self) -> None: ...
-        def _persist_state(self) -> None: ...
+        def _persist_state(self, *, merge: bool = True) -> None: ...
         def set_device(self, device: DeviceProfile) -> None: ...
         def set_settings(self, settings: dict[str, Any] | ClientSettings) -> ClientSettings: ...
         def account_info(self) -> dict[str, Any]: ...

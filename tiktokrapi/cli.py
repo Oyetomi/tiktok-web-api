@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import webbrowser
 from collections.abc import Callable, Iterable
 from dataclasses import asdict
@@ -44,6 +45,7 @@ from ._ui import count as short
 from .endpoints.interact import check_action_response, check_comment, check_like
 from .im_proto import ConversationInfo, DirectMessage, IMResponse
 from .mixins.feed import parse_webvtt_transcript
+from .pacing import DAY, DEFAULT_LIMITS, HOUR, ActionPacer, clock_time
 from .settings import ClientSettings
 from .signer import Signer
 from .types import (
@@ -115,6 +117,7 @@ COMMANDS: dict[str, list[tuple[str, str, str]]] = {
         ("collections", "[target]", "List your collections, a @user's, or the videos in one"),
         ("follow-requests", "", "List, --accept, or --decline people who want to follow you"),
         ("blocked", "", "List accounts you have blocked"),
+        ("limits", "", "Show how many actions you have left, and end a pause with --resume"),
         ("doctor", "", "Check Python, signer health, and session file"),
     ],
 }
@@ -460,14 +463,33 @@ def _live_json(r: LiveRoom) -> dict[str, Any]:
 # --- commands -------------------------------------------------------------------------------
 
 
+def _announce_waits(cl: Client, args: argparse.Namespace) -> Client:
+    """Say why nothing is happening while an action waits for its turn."""
+    ui: UI | None = getattr(args, "ui", None)
+    pacer = getattr(cl, "actions", None)
+    if ui is None or pacer is None:
+        return cl
+
+    def waiting(seconds: float) -> None:
+        text = f"Waiting {seconds:.0f} s, to leave time between your account's actions…"
+        if ui.status_line and ui.current is not None:
+            ui.current.update(text)
+        else:
+            print(text, file=sys.stderr, flush=True)
+
+    pacer.on_wait = waiting
+    args.pacer = pacer
+    return cl
+
+
 def _open_client(args: argparse.Namespace) -> Client:
     path = Path(args.settings)
     if not path.exists():
         if args.settings != DEFAULT_SETTINGS:
             raise CLIError(f"There is no settings file at {path}.", f"Create it with: tiktokrapi login --save {path}")
-        return Client(proxy=args.proxy, delay_range=(0.4, 0.9))
+        return _announce_waits(Client(proxy=args.proxy, delay_range=(0.4, 0.9)), args)
     try:
-        return Client.from_settings(path, proxy=args.proxy, delay_range=(0.4, 0.9))
+        return _announce_waits(Client.from_settings(path, proxy=args.proxy, delay_range=(0.4, 0.9)), args)
     except ValueError as exc:
         raise CLIError(f"{path} is not a valid settings file.", "Create a new one with: tiktokrapi login") from exc
 
@@ -1634,6 +1656,42 @@ def cmd_dm(args: argparse.Namespace, ui: UI) -> None:
         _finish_dm(ui, resp, "Typing indicator cleared" if args.stop else "Typing indicator shown", as_json=as_json)
 
 
+def cmd_limits(args: argparse.Namespace, ui: UI) -> None:
+    path = Path(args.settings)
+    if not path.exists():
+        raise CLIError("You are not logged in.", "Log in with: tiktokrapi login")
+    try:
+        settings = ClientSettings.load(path)
+    except ValueError as exc:
+        raise CLIError(f"{path} is not a valid settings file.", "Create a new one with: tiktokrapi login") from exc
+    pacer = ActionPacer(DEFAULT_LIMITS, settings.actions)
+    if args.resume:
+        pacer.resume()
+        settings.actions = pacer.history
+        settings.dump(path)
+    until, hour, day = pacer.paused_until, pacer.count(HOUR), pacer.count(DAY)
+    if args.as_json:
+        _json({
+            "last_hour": hour, "per_hour": DEFAULT_LIMITS.per_hour,
+            "last_day": day, "per_day": DEFAULT_LIMITS.per_day,
+            "gap_seconds": list(DEFAULT_LIMITS.gap),
+            "paused_until": until.astimezone().isoformat() if until else None,
+            "paused_because": pacer.paused_because or None,
+        })
+        return
+    ui.heading("Action limits", "likes, follows, comments, posts, and messages")
+    low, high = DEFAULT_LIMITS.gap
+    ui.fields([
+        ("Last hour", f"{hour} of {DEFAULT_LIMITS.per_hour}"),
+        ("Last 24 hours", f"{day} of {DEFAULT_LIMITS.per_day}"),
+        ("Between actions", f"{low:.0f} to {high:.0f} seconds"),
+        ("Status", ui.bad(f"paused until {clock_time(until)}") if until else ui.good("ready")),
+        *([("Reason", clean(pacer.paused_because))] if until else []),
+    ])
+    if until:
+        print(ui.dim("\nEnd the pause early with: tiktokrapi limits --resume"))
+
+
 def cmd_doctor(args: argparse.Namespace, ui: UI) -> None:
     node_bin = shutil.which("node")
     node_ver = ""
@@ -2158,6 +2216,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=int, metavar="n", default=20, help="how many messages to load (default: 20)")
     p = command("notifications", cmd_notifications, json_out=True)
     p.add_argument("--counts", action="store_true", help="show unread counts without marking anything as read")
+    p = command("limits", cmd_limits, json_out=True)
+    p.add_argument("--resume", action="store_true", help="end a pause early")
     p = command("doctor", cmd_doctor, json_out=True)
     p.add_argument("--online", action="store_true", help="also verify the saved session live against TikTok")
 
@@ -2216,6 +2276,9 @@ def _explain(exc: Exception, args: argparse.Namespace) -> tuple[str, str]:
         return text, exc.hint
     if isinstance(exc, exceptions.PrivateAccount):
         return "This account or post is private.", "Log in with an approved account to view it."
+    if isinstance(exc, exceptions.ActionPaused):
+        return f"{text}.", "Nothing was sent." + (
+            " End the pause early with: tiktokrapi limits --resume" if exc.reason else "")
     if isinstance(exc, exceptions.ActionBlocked):
         if not exc.status_code:  # TikTok said OK and then dropped it, which the exception explains
             what, _, next_step = text.partition(". ")
@@ -2256,9 +2319,11 @@ def _explain(exc: Exception, args: argparse.Namespace) -> tuple[str, str]:
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+    started = time.time()
     try:
         if args.command:
-            args.run(args, UI.detect(no_color=args.no_color))
+            args.ui = UI.detect(no_color=args.no_color)
+            args.run(args, args.ui)
         else:
             parser.print_help()
         sys.stdout.flush()
@@ -2272,7 +2337,11 @@ def main(argv: list[str] | None = None) -> int:
     except (CLIError, exceptions.TikTokError, CurlError, OSError, ValueError) as exc:
         if args.debug:
             raise
-        _print_error(*_explain(exc, args), no_color=args.no_color)
+        what, hint = _explain(exc, args)
+        pacer: ActionPacer | None = getattr(args, "pacer", None)
+        if pacer is not None and pacer.paused_until and pacer.history.pause_changed >= started:
+            hint = f"{hint} Actions are now paused until {clock_time(pacer.paused_until)}.".strip()
+        _print_error(what, hint, no_color=args.no_color)
         return 1
 
 

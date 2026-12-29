@@ -66,6 +66,15 @@ IM_PATH_INPUT_STATUS = "/v1/client/input_status"
 IM_PATH_UPLOAD_CONFIG = "/v1/media/upload_config"
 
 # These POSTs only read, so they are safe to retry.
+IM_ACTION_PATHS = {
+    IM_PATH_SEND: False,
+    IM_PATH_SET_PROPERTY: False,
+    IM_PATH_RECALL_MESSAGE: True,
+    IM_PATH_DELETE_MESSAGE: True,
+    IM_PATH_DELETE_CONVERSATION: True,
+}
+"""Requests that count as actions, and whether each one only takes something back."""
+
 IM_READ_PATHS = frozenset({
     IM_PATH_INBOX_COMBO,
     IM_PATH_MESSAGES,
@@ -110,6 +119,12 @@ def post_message_content(video: Video) -> dict[str, Any]:
         "cover_width": video.video.width if video.video else 0,
         "cover_height": video.video.height if video.video else 0,
     }
+
+
+def is_warning(reply: IMResponse) -> bool:
+    """TikTok itself refused the message, and not the other person's privacy settings."""
+    result = reply.send_result
+    return reply.status_code != 0 or (result is not None and result.refused and not result.refused_by_receiver)
 
 
 def check_sent(reply: IMResponse) -> None:

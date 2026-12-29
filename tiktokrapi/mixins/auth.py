@@ -1,6 +1,7 @@
 """Session & settings persistence mixin (instagrapi-style)."""
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -17,6 +18,7 @@ from ..auth.http_login import (
 )
 from ..auth.ticketguard import TicketGuard
 from ..exceptions import LoginRateLimited
+from ..pacing import saved_history
 from ..settings import ClientSettings
 from ..utils import dump_session, load_session
 from ._base import _ClientMixinBase
@@ -176,6 +178,7 @@ class AuthMixin(_ClientMixinBase):
             ticket_guard_private_key_pem=tg.private_key_pem if tg else None,
             ticket_guard_ticket=tg.ticket if tg else "",
             ticket_guard_ts_sign=tg.ts_sign if tg else "",
+            actions=self.actions.history,
         ).model_dump(mode="json")
 
     def set_settings(self, settings: dict[str, Any] | ClientSettings) -> ClientSettings:
@@ -189,6 +192,10 @@ class AuthMixin(_ClientMixinBase):
         self.device_id = parsed.device_id
         self.verify_fp = parsed.verify_fp or self.cookies.get("s_v_web_id", "")
         self.odin_id = parsed.odin_id
+        if saved_history(parsed, self.http.cookies) is None:  # another account, with its own history
+            self.actions.history = parsed.actions.model_copy(deep=True)
+        else:
+            self.actions.merge(parsed.actions)
         self.delay_range = parsed.delay_range
         self.im_host = parsed.im_host
         self.ticket_guard = TicketGuard(
@@ -210,6 +217,9 @@ class AuthMixin(_ClientMixinBase):
 
     def dump_settings(self, path: str | Path) -> Path:
         """Atomically persist full client settings (cookies + device + IDs) to JSON."""
+        if Path(path).exists():  # keep the history of an account that is logging in again
+            with contextlib.suppress(OSError, ValueError):
+                self.actions.merge(saved_history(ClientSettings.load(path), self.http.cookies))
         return ClientSettings.model_validate(self.get_settings()).dump(path)
 
     def load_settings(self, path: str | Path) -> ClientSettings:

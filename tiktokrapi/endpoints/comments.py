@@ -54,6 +54,7 @@ def build_comment_delete(*, cid: str, video_id: str) -> RequestSpec:
     return RequestSpec(
         path="/api/comment/delete/",
         method="POST",
+        cleanup=True,
         params={"cid": cid, "aweme_id": video_id},
         from_page="fyp",
     )

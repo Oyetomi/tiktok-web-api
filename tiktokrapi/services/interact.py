@@ -9,6 +9,7 @@ from typing import Any
 from ..async_http import AsyncHttpClient
 from ..endpoints import interact as ep_interact
 from ..http import HttpClient
+from ..pacing import pacer_of
 from ..types import User, Video
 from ._common import async_exec_spec, exec_spec
 from .feeds import AsyncFeedService, FeedService
@@ -71,6 +72,8 @@ class InteractService:
             user = (self._get_user_detail or self.users.detail)(**who)
             if ep_interact.follow_took_effect(user, following=following) is not False:
                 return
+        if (pacer := pacer_of(self.http)) is not None:
+            pacer.pause("TikTok ignored the last follow")
         raise ep_interact.action_ignored(data, action="follow" if following else "unfollow")
 
     def like(self, aweme_id: str, *, check: bool = False) -> dict[str, Any]:
@@ -229,6 +232,8 @@ class AsyncInteractService:
             user = await self.users.detail(**who)
             if ep_interact.follow_took_effect(user, following=following) is not False:
                 return
+        if (pacer := pacer_of(self.http)) is not None:
+            pacer.pause("TikTok ignored the last follow")
         raise ep_interact.action_ignored(data, action="follow" if following else "unfollow")
 
     async def like(self, aweme_id: str, *, check: bool = False) -> dict[str, Any]:

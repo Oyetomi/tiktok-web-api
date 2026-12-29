@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import random
 import tempfile
 import threading
 import time
@@ -18,6 +17,7 @@ from curl_cffi import requests as curl_requests
 from . import config, exceptions
 from ._retry import TRANSIENT_HTTP_STATUSES, is_repeatable, retry_error, retry_status
 from .endpoints import RequestSpec
+from .pacing import ActionPacer, next_slot
 from .plugins import ProxyPool, RequestContext, SignerProtocol
 from .settings import DeviceProfile
 from .utils import merge_url
@@ -83,6 +83,8 @@ class HttpClient:
         self._on_cookie_change = on_cookie_change
         self._on_refresh = on_refresh
         self._last_request_ts: float | None = None
+        self._pace_lock = threading.Lock()
+        self.actions: ActionPacer | None = None
 
     def _sync_session_cookies(self, cookies: dict[str, str]) -> None:
         """Replace curl_cffi jar cleanly on `.tiktok.com` to avoid duplicate empty-domain cookies."""
@@ -161,12 +163,11 @@ class HttpClient:
         return len(body) == 0
 
     def _maybe_delay(self) -> None:
-        if not self.delay_range:
-            return
-        low, high = self.delay_range
-        if self._last_request_ts is not None and high > 0:
-            time.sleep(random.uniform(max(0.0, low), max(low, high)))
-        self._last_request_ts = time.monotonic()
+        with self._pace_lock:
+            slot = self._last_request_ts = next_slot(self._last_request_ts, self.delay_range)
+        delay = slot - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
 
     def _backoff_sleep(self, retry_index: int) -> None:
         if self.backoff_base > 0:
@@ -437,6 +438,7 @@ class HttpClient:
             sign=spec.sign,
             body=spec.body,
             content_type=spec.content_type,
+            cleanup=spec.cleanup,
         )
 
     def request(
@@ -453,6 +455,7 @@ class HttpClient:
         sign: bool = True,
         body: str | None = None,
         content_type: str | None = None,
+        cleanup: bool = False,
         _retried: bool = False,
         _rate_retry: int = 0,
         _handler_retry: int = 0,
@@ -461,8 +464,11 @@ class HttpClient:
         if not path.startswith("/"):
             path = "/" + path
         req_params = dict(params or {})
+        acting = self.actions if method.upper() == "POST" else None
 
         if not _retried and _rate_retry == 0 and _handler_retry == 0:
+            if acting is not None:
+                acting.wait(cleanup=cleanup)
             self._maybe_delay()
 
         if self.proxy_pool is not None and not _retried and _rate_retry == 0 and _handler_retry == 0:
@@ -507,6 +513,7 @@ class HttpClient:
                 sign=sign,
                 body=body,
                 content_type=content_type,
+                cleanup=cleanup,
                 _retried=retried,
                 _rate_retry=rate_retry,
                 _handler_retry=handler_retry,
@@ -516,6 +523,8 @@ class HttpClient:
             self._emit_error(ctx, err)
             if _handler_retry < MAX_HANDLER_RETRIES and self._try_handle_exception(ctx, err):
                 return _retry(retried=False, rate_retry=0, handler_retry=_handler_retry + 1)
+            if acting is not None:
+                acting.saw_error(err)
             raise err
 
         repeatable = is_repeatable(ctx.method)
@@ -594,6 +603,8 @@ class HttpClient:
                     f"TikTok requested CAPTCHA verification on {ctx.path}"
                 )
             )
+        if acting is not None:
+            acting.saw_answer(path, req_params, payload)
         return payload
 
     def close(self) -> None:

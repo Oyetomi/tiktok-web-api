@@ -5,6 +5,7 @@ attached via `Client(...)` or `.use(...)` and detached cleanly at runtime.
 """
 from __future__ import annotations
 
+import asyncio
 import itertools
 import threading
 import time
@@ -185,18 +186,26 @@ class RateLimiterPlugin(Plugin):
         self._last = time.monotonic()
         self._lock = threading.Lock()
 
+    def _take(self) -> float:
+        """Take a token and return 0, or return the seconds until there is one."""
+        with self._lock:
+            now = time.monotonic()
+            elapsed = max(0.0, now - self._last)
+            self._tokens = min(self.capacity, self._tokens + elapsed * self.rate)
+            self._last = now
+            if self._tokens >= 1.0:
+                self._tokens -= 1.0
+                return 0.0
+            return (1.0 - self._tokens) / self.rate
+
     def before_request(self, ctx: RequestContext) -> None:
-        while True:
-            with self._lock:
-                now = time.monotonic()
-                elapsed = max(0.0, now - self._last)
-                self._tokens = min(self.capacity, self._tokens + elapsed * self.rate)
-                self._last = now
-                if self._tokens >= 1.0:
-                    self._tokens -= 1.0
-                    return
-                wait_s = (1.0 - self._tokens) / self.rate
+        while (wait_s := self._take()) > 0:
             time.sleep(wait_s)
+
+    async def before_request_async(self, ctx: RequestContext) -> None:
+        """Used by the async client, so that waiting here does not hold up everything else."""
+        while (wait_s := self._take()) > 0:
+            await asyncio.sleep(wait_s)
 
 
 @dataclass(frozen=True)

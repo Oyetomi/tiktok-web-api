@@ -10,7 +10,7 @@ import threading
 import unicodedata
 import zlib
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 MIN_WIDTH, MAX_WIDTH, PIPE_WIDTH = 40, 120, 100
@@ -202,6 +202,8 @@ class UI:
     tty: bool = False
     width: int = PIPE_WIDTH
     status_line: bool = False
+    current: Status | None = field(default=None, repr=False)
+    """The latest status line."""
 
     @classmethod
     def detect(cls, *, no_color: bool = False) -> UI:
@@ -354,7 +356,8 @@ class UI:
                 print(f"{' ' * lead}{row.below}")
 
     def status(self, message: str) -> Status:
-        return Status(message, enabled=self.status_line, color=self.color)
+        self.current = Status(message, enabled=self.status_line, color=self.color)
+        return self.current
 
 
 class Status:

@@ -11,7 +11,6 @@ import asyncio
 import contextlib
 import inspect
 import os
-import random
 import tempfile
 import time
 from collections.abc import Callable
@@ -24,6 +23,7 @@ from curl_cffi import requests as curl_requests
 from . import config, exceptions
 from ._retry import TRANSIENT_HTTP_STATUSES, is_repeatable, retry_error, retry_status
 from .endpoints import RequestSpec
+from .pacing import ActionPacer, next_slot
 from .plugins import ProxyPool, RequestContext, SignerProtocol
 from .settings import DeviceProfile
 from .utils import merge_url
@@ -92,6 +92,7 @@ class AsyncHttpClient:
         self._on_cookie_change = on_cookie_change
         self._on_refresh = on_refresh
         self._last_request_ts: float | None = None
+        self.actions: ActionPacer | None = None
 
     def _get_refresh_lock(self) -> asyncio.Lock:
         loop = asyncio.get_running_loop()
@@ -169,12 +170,10 @@ class AsyncHttpClient:
         return len(body) == 0
 
     async def _maybe_delay(self) -> None:
-        if not self.delay_range:
-            return
-        low, high = self.delay_range
-        if self._last_request_ts is not None and high > 0:
-            await asyncio.sleep(random.uniform(max(0.0, low), max(low, high)))
-        self._last_request_ts = time.monotonic()
+        slot = self._last_request_ts = next_slot(self._last_request_ts, self.delay_range)
+        delay = slot - time.monotonic()
+        if delay > 0:
+            await asyncio.sleep(delay)
 
     async def _backoff_sleep(self, retry_index: int) -> None:
         if self.backoff_base > 0:
@@ -251,7 +250,7 @@ class AsyncHttpClient:
 
     async def _emit_before(self, ctx: RequestContext) -> None:
         for plugin in list(self._plugins):
-            fn = getattr(plugin, "before_request", None)
+            fn = getattr(plugin, "before_request_async", None) or getattr(plugin, "before_request", None)
             if callable(fn):
                 await _maybe_await(fn(ctx))
 
@@ -457,6 +456,7 @@ class AsyncHttpClient:
             sign=spec.sign,
             body=spec.body,
             content_type=spec.content_type,
+            cleanup=spec.cleanup,
         )
 
     async def request(
@@ -473,6 +473,7 @@ class AsyncHttpClient:
         sign: bool = True,
         body: str | None = None,
         content_type: str | None = None,
+        cleanup: bool = False,
         _retried: bool = False,
         _rate_retry: int = 0,
         _handler_retry: int = 0,
@@ -481,8 +482,11 @@ class AsyncHttpClient:
         if not path.startswith("/"):
             path = "/" + path
         req_params = dict(params or {})
+        acting = self.actions if method.upper() == "POST" else None
 
         if not _retried and _rate_retry == 0 and _handler_retry == 0:
+            if acting is not None:
+                await acting.wait_async(cleanup=cleanup)
             await self._maybe_delay()
 
         if self.proxy_pool is not None and not _retried and _rate_retry == 0 and _handler_retry == 0:
@@ -527,6 +531,7 @@ class AsyncHttpClient:
                 sign=sign,
                 body=body,
                 content_type=content_type,
+                cleanup=cleanup,
                 _retried=retried,
                 _rate_retry=rate_retry,
                 _handler_retry=handler_retry,
@@ -538,6 +543,8 @@ class AsyncHttpClient:
                 return await _retry(
                     retried=False, rate_retry=0, handler_retry=_handler_retry + 1
                 )
+            if acting is not None:
+                acting.saw_error(err)
             raise err
 
         repeatable = is_repeatable(ctx.method)
@@ -618,6 +625,8 @@ class AsyncHttpClient:
                     f"TikTok requested CAPTCHA verification on {ctx.path}"
                 )
             )
+        if acting is not None:
+            acting.saw_answer(path, req_params, payload)
         return payload
 
     async def aclose(self) -> None:

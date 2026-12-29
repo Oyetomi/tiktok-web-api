@@ -112,6 +112,7 @@ def build_delete_video(video_id: str) -> RequestSpec:
     return RequestSpec(
         path="/api/aweme/delete/",
         method="POST",
+        cleanup=True,
         params={"aweme_id": video_id},
         from_page="profile",
     )
@@ -137,6 +138,7 @@ def build_modify_visibility(video_id: str, *, visibility: int) -> RequestSpec:
     return RequestSpec(
         path="/api/aweme/modify/visibility/",
         method="POST",
+        cleanup=visibility != 0,
         params={"aweme_id": video_id, "type": _translate_visibility(visibility, _MODIFY_VISIBILITY)},
         from_page="profile",
     )

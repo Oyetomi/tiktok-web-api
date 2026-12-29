@@ -25,6 +25,7 @@ from ..async_http import AsyncHttpClient
 from ..endpoints import interact as ep_interact
 from ..endpoints import live as ep_live
 from ..http import HttpClient
+from ..pacing import pacer_of
 from ..pagination import async_paginate, paginate
 from ..settings import DeviceProfile
 from ..types import LiveGift, LiveRoom
@@ -352,6 +353,9 @@ class LiveService:
         check: bool = False,
     ) -> dict[str, Any]:
         payload = ep_live.build_webcast_chat_payload(room_id, content)
+        pacer = pacer_of(self.http)
+        if pacer is not None:
+            pacer.wait()
         r = self.http.raw_request(
             "POST",
             ep_live.webcast_chat_send_url(),
@@ -366,13 +370,18 @@ class LiveService:
             ingest_cookies=False,
         )
         if r.status_code in (401, 403):
-            raise exceptions.AuthError(f"webcast chat rejected (status {r.status_code})")
+            turned_away = exceptions.AuthError(f"webcast chat rejected (status {r.status_code})")
+            if pacer is not None:
+                pacer.saw_error(turned_away)
+            raise turned_away
         if r.status_code != 200 or not r.text.startswith("{"):
             raise exceptions.InvalidResponse(
                 f"webcast chat failed (status {r.status_code}): {r.text[:200]}"
             )
         parsed = r.json()
         out = parsed if isinstance(parsed, dict) else {}
+        if pacer is not None:
+            pacer.saw_answer(ep_live.webcast_chat_send_url(), {}, out)
         if check:
             ep_interact.check_action_response(out, action="live_send_chat")
         return out
@@ -726,6 +735,9 @@ class AsyncLiveService:
         check: bool = False,
     ) -> dict[str, Any]:
         payload = ep_live.build_webcast_chat_payload(room_id, content)
+        pacer = pacer_of(self.http)
+        if pacer is not None:
+            await pacer.wait_async()
         r = await self.http.raw_request(
             "POST",
             ep_live.webcast_chat_send_url(),
@@ -740,13 +752,18 @@ class AsyncLiveService:
             ingest_cookies=False,
         )
         if r.status_code in (401, 403):
-            raise exceptions.AuthError(f"webcast chat rejected (status {r.status_code})")
+            turned_away = exceptions.AuthError(f"webcast chat rejected (status {r.status_code})")
+            if pacer is not None:
+                pacer.saw_error(turned_away)
+            raise turned_away
         if r.status_code != 200 or not r.text.startswith("{"):
             raise exceptions.InvalidResponse(
                 f"webcast chat failed (status {r.status_code}): {r.text[:200]}"
             )
         parsed = r.json()
         out = parsed if isinstance(parsed, dict) else {}
+        if pacer is not None:
+            pacer.saw_answer(ep_live.webcast_chat_send_url(), {}, out)
         if check:
             ep_interact.check_action_response(out, action="live_send_chat")
         return out

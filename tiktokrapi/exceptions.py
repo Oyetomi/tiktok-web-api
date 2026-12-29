@@ -1,6 +1,7 @@
 """TikTok API error hierarchy."""
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 
@@ -35,6 +36,18 @@ class ActionBlocked(TikTokError):
         self.status_code = status_code
         self.status_msg = status_msg
         self.raw = dict(raw) if raw else {}
+
+
+class ActionPaused(TikTokError):
+    """The library held an action back, to protect the account. Nothing was sent.
+
+    `reason` is empty when a limit was reached, and says what TikTok did when it gave a warning.
+    """
+
+    def __init__(self, message: str, *, until: datetime, reason: str = ""):
+        super().__init__(message)
+        self.until = until
+        self.reason = reason
 
 
 class NetworkError(TikTokError):

@@ -44,8 +44,9 @@ from typing import TYPE_CHECKING, Any
 from .. import config
 from .._images import image_info
 from ..endpoints.interact import post_visibility
-from ..exceptions import TikTokError, UploadError
+from ..exceptions import AuthError, TikTokError, UploadError
 from ..im_proto import MediaUploadConfig
+from ..pacing import pacer_of
 from ._base import _ClientMixinBase
 
 if TYPE_CHECKING:
@@ -189,6 +190,7 @@ class UploadMixin(_ClientMixinBase):
         self._check_post_options(caption, schedule_time, visibility)
         resolved_text_extra = self._caption_tags(caption, text_extra, auto_tags)
 
+        self._take_turn()
         # Step 0: warm up via tiktokstudio/upload — mints upload-scope msToken
         self._warm_up_studio()
 
@@ -377,6 +379,11 @@ class UploadMixin(_ClientMixinBase):
             )
         return text_extra
 
+    def _take_turn(self) -> None:
+        """Wait before uploading anything, so a post that may not go out fails early."""
+        if (pacer := pacer_of(self.http)) is not None:
+            pacer.wait()
+
     def _warm_up_studio(self) -> None:
         for page in ("tiktokstudio/upload", "tiktokstudio"):
             self.http.raw_request(
@@ -455,6 +462,7 @@ class UploadMixin(_ClientMixinBase):
         tags = self._caption_tags(caption, text_extra, auto_tags)
         sound = self.music_info(music) if isinstance(music, str) else music
 
+        self._take_turn()
         self._warm_up_studio()
         auth = self._upload_auth("imagex", aws_region)
         uploaded: list[dict[str, Any]] = []
@@ -725,13 +733,18 @@ class UploadMixin(_ClientMixinBase):
             },
             timeout=config.DEFAULT_TIMEOUT,
         )
+        pacer = pacer_of(self.http)
         if r.status_code != 200:
+            if pacer is not None and r.status_code in (401, 403):
+                pacer.saw_error(AuthError("publish refused"))
             raise UploadError(f"publish failed: {r.status_code} {r.text[:300]}")
         try:
             data = r.json()
         except Exception as e:
             raise UploadError(f"publish JSON parse failed: {e}") from e
         if data.get("status_code") != 0:
+            if pacer is not None:
+                pacer.saw_answer("/tiktok/web/project/post/v1/", {}, data)
             raise UploadError(f"publish rejected: {data}")
         return data
 

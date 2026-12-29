@@ -31,6 +31,7 @@ from ..im_proto import (
     decode_response_envelope,
     encode_picture_content,
 )
+from ..pacing import pacer_of
 from ..settings import DeviceProfile
 from ..types import Video
 from ._common import async_exec_spec, exec_spec, resolve_device_platform, resolve_ua
@@ -124,6 +125,9 @@ class DirectService:
         self, path: str, protobuf_body: bytes, *, im_host: str | None = None
     ) -> bytes:
         host = self._im_host(im_host)
+        pacer = pacer_of(self.http) if path in ep_direct.IM_ACTION_PATHS else None
+        if pacer is not None:
+            pacer.wait(cleanup=ep_direct.IM_ACTION_PATHS[path])
         r = self.http.raw_request(
             "POST",
             f"https://{host}{path}",
@@ -139,7 +143,10 @@ class DirectService:
             repeatable=path in ep_direct.IM_READ_PATHS,
         )
         if r.status_code in (401, 403):
-            raise exceptions.AuthError(f"IM auth error ({r.status_code})")
+            turned_away = exceptions.AuthError(f"IM auth error ({r.status_code})")
+            if pacer is not None:
+                pacer.saw_error(turned_away)
+            raise turned_away
         if r.status_code != 200:
             raise exceptions.InvalidResponse(f"IM request failed (status {r.status_code})")
         return bytes(r.content)
@@ -295,6 +302,8 @@ class DirectService:
         reply = decode_response_envelope(
             self.post_proto(ep_direct.IM_PATH_SEND, envelope, im_host=im_host)
         )
+        if (pacer := pacer_of(self.http)) is not None and ep_direct.is_warning(reply):
+            pacer.pause("TikTok refused the last message")
         if check:
             ep_direct.check_sent(reply)
         return reply
@@ -666,6 +675,9 @@ class AsyncDirectService:
         self, path: str, protobuf_body: bytes, *, im_host: str | None = None
     ) -> bytes:
         host = self._im_host(im_host)
+        pacer = pacer_of(self.http) if path in ep_direct.IM_ACTION_PATHS else None
+        if pacer is not None:
+            await pacer.wait_async(cleanup=ep_direct.IM_ACTION_PATHS[path])
         r = await self.http.raw_request(
             "POST",
             f"https://{host}{path}",
@@ -681,7 +693,10 @@ class AsyncDirectService:
             repeatable=path in ep_direct.IM_READ_PATHS,
         )
         if r.status_code in (401, 403):
-            raise exceptions.AuthError(f"IM auth error ({r.status_code})")
+            turned_away = exceptions.AuthError(f"IM auth error ({r.status_code})")
+            if pacer is not None:
+                pacer.saw_error(turned_away)
+            raise turned_away
         if r.status_code != 200:
             raise exceptions.InvalidResponse(f"IM request failed (status {r.status_code})")
         return bytes(r.content)
@@ -839,6 +854,8 @@ class AsyncDirectService:
         reply = decode_response_envelope(
             await self.post_proto(ep_direct.IM_PATH_SEND, envelope, im_host=im_host)
         )
+        if (pacer := pacer_of(self.http)) is not None and ep_direct.is_warning(reply):
+            pacer.pause("TikTok refused the last message")
         if check:
             ep_direct.check_sent(reply)
         return reply
