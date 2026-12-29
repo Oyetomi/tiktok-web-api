@@ -89,23 +89,25 @@ COMMANDS: dict[str, list[tuple[str, str, str]]] = {
         ("transcript", "<link>", "Print what is said in a video"),
     ],
     "Actions": [
-        ("upload", "<file>", "Upload and publish a video"),
+        ("upload", "<files>", "Publish a video, or up to 35 photos as one post"),
         ("delete", "<link>", "Delete one of your videos"),
         ("visibility", "<link> <lvl>", "Change video visibility (public|friends|private)"),
         ("like", "<link>", "Like or --undo unlike a video"),
         ("favorite", "<link>", "Save or --undo unsave a video"),
         ("follow", "<name>", "Follow or --undo unfollow a user"),
+        ("block", "<name>", "Block or --undo unblock a user"),
         ("comment", "<link> <text>", "Post a comment (or --reply-to <cid>)"),
         ("dm", "<action>", "Direct messages (list|info|create|read|send|recall|react|mark-read|typing)"),
     ],
     "Your account": [
         ("login", "[method]", "Log in and save the session"),
         ("me", "", "Show your profile"),
+        ("privacy", "<level>", "Make your account private or public"),
         ("inbox", "", "Read recent direct messages"),
         ("notifications", "", "Show recent likes, comments, and new followers"),
         ("analytics", "[link]", "Show how your account or one of your posts is doing"),
         ("collections", "[target]", "List your collections, a @user's, or the videos in one"),
-        ("follow-requests", "", "List people waiting for you to accept their follow"),
+        ("follow-requests", "", "List, --accept, or --decline people who want to follow you"),
         ("blocked", "", "List accounts you have blocked"),
         ("doctor", "", "Check Python, signer health, and session file"),
     ],
@@ -1216,7 +1218,32 @@ def cmd_blocked(args: argparse.Namespace, ui: UI) -> None:
     show_users_or_empty(ui, "Blocked accounts", users, noun="account", empty="You haven't blocked anyone.")
 
 
+def cmd_block(args: argparse.Namespace, ui: UI) -> None:
+    name = args.username.strip().lstrip("@")
+    with ui.status("Unblocking…" if args.undo else "Blocking…"), _open_client(args) as cl:
+        if not cl.http.is_logged_in:
+            raise exceptions.AuthError("Not logged in")
+        data = cl.unblock(name) if args.undo else cl.block(name)
+    _finish_action(ui, f"{'Unblocked' if args.undo else 'Blocked'} @{name}", data, as_json=args.as_json)
+
+
+def cmd_privacy(args: argparse.Namespace, ui: UI) -> None:
+    with ui.status("Changing your privacy…"), _open_client(args) as cl:
+        if not cl.http.is_logged_in:
+            raise exceptions.AuthError("Not logged in")
+        data = cl.set_private(args.level == "private")
+    _finish_action(ui, f"Your account is now {args.level}", data, as_json=args.as_json)
+
+
 def cmd_follow_requests(args: argparse.Namespace, ui: UI) -> None:
+    if args.accept or args.decline:
+        name = (args.accept or args.decline).strip().lstrip("@")
+        with ui.status("Answering the follow request…"), _open_client(args) as cl:
+            if not cl.http.is_logged_in:
+                raise exceptions.AuthError("Not logged in")
+            data = cl.accept_follow_request(name) if args.accept else cl.decline_follow_request(name)
+        _finish_action(ui, f"{'Accepted' if args.accept else 'Declined'} @{name}", data, as_json=args.as_json)
+        return
     with ui.status("Loading follow requests…") as status, _open_client(args) as cl:
         if not cl.http.is_logged_in:
             raise exceptions.AuthError("Not logged in")
@@ -1340,8 +1367,38 @@ def cmd_visibility(args: argparse.Namespace, ui: UI) -> None:
     _finish_action(ui, f"Updated visibility to {args.level}", data, as_json=args.as_json)
 
 
+PHOTO_TYPES = {".jpg", ".jpeg", ".png", ".webp"}
+
+
 def cmd_upload(args: argparse.Namespace, ui: UI) -> None:
     vis_int = VISIBILITY_MAP[args.visibility]
+    photos = [f for f in args.files if Path(f).suffix.lower() in PHOTO_TYPES]
+    if photos and len(photos) < len(args.files):
+        raise CLIError("A post can have photos or one video, not both.")
+    if photos:
+        noun = plural(len(photos), "photo")
+        with ui.status(f"Uploading {noun}…") as status, _open_client(args) as cl:
+            if not cl.http.is_logged_in:
+                raise exceptions.AuthError("Not logged in")
+            data = cl.photo_upload(
+                photos,
+                caption=args.caption,
+                title=args.title,
+                cover=args.cover - 1,
+                music=args.sound,
+                auto_tags=args.auto_tags,
+                visibility=vis_int,
+                allow_comment=not args.no_comment,
+                schedule_time=args.schedule,
+                progress_callback=lambda done, total: status.update(f"Uploaded {done} of {plural(total, 'photo')}…"),
+            )
+        _finish_action(ui, f"Published {noun}", data, as_json=args.as_json)
+        return
+    if len(args.files) > 1:
+        raise CLIError("Upload one video at a time.")
+    if args.title or args.sound or args.cover != 1:
+        raise CLIError("--title, --sound, and --cover are only for photo posts.")
+    args.file = args.files[0]
     with ui.status(f"Uploading {args.file}…"), _open_client(args) as cl:
         if not cl.http.is_logged_in:
             raise exceptions.AuthError("Not logged in")
@@ -1806,6 +1863,10 @@ def _build_parser() -> argparse.ArgumentParser:
     for name, fn in (("follow-requests", cmd_follow_requests), ("blocked", cmd_blocked)):
         p = command(name, fn, json_out=True)
         p.add_argument("--count", type=int, metavar="n", default=20, help="how many accounts to load (default: 20)")
+        if name == "follow-requests":
+            answer = p.add_mutually_exclusive_group()
+            answer.add_argument("--accept", metavar="name", default=None, help="let this person follow you")
+            answer.add_argument("--decline", metavar="name", default=None, help="turn this person down")
 
     p = command("following-feed", cmd_following_feed, json_out=True)
     p.add_argument("--count", type=int, metavar="n", default=12, help="how many videos to load")
@@ -1833,7 +1894,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--vtt", action="store_true", help="keep the timestamps (WebVTT format)")
 
     p = command("upload", cmd_upload, json_out=True)
-    p.add_argument("file", help="path to video file to upload")
+    p.add_argument("files", metavar="file", nargs="+", help="a video, or 1 to 35 photos (PNG, JPEG, or WebP)")
     p.add_argument("--caption", default="", help="post caption (max 2200 chars)")
     p.add_argument("--visibility", choices=("public", "friends", "private"), default="public",
                    help="who can see the video (default: public)")
@@ -1844,6 +1905,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-duet", action="store_true", help="disable duets")
     p.add_argument("--no-stitch", action="store_true", help="disable stitch")
     p.add_argument("--poster-delay", type=int, metavar="ms", default=0, help="cover frame offset in ms")
+    p.add_argument("--title", default="", help="photo posts: headline above the caption")
+    p.add_argument("--sound", metavar="id", default=None, help="photo posts: sound to play")
+    p.add_argument("--cover", type=int, metavar="n", default=1, help="photo posts: which photo is the cover (default: 1)")
+
+    p = command("block", cmd_block, json_out=True)
+    p.add_argument("username", metavar="name", help="TikTok username, with or without @")
+    p.add_argument("--undo", action="store_true", help="unblock instead")
+
+    p = command("privacy", cmd_privacy, json_out=True)
+    p.add_argument("level", choices=("private", "public"), help="private: only people you accept can follow and watch")
 
     command("delete", cmd_delete, link=any_post, json_out=True)
 

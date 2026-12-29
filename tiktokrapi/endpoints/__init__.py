@@ -22,6 +22,7 @@ class RequestSpec:
     referer: str | None = None
     sign: bool = True
     body: str | None = None
+    content_type: str | None = None
 
 
 __all__ = ["RequestSpec"]

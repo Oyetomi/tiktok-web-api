@@ -38,6 +38,8 @@ def exec_spec(http: Any, spec: RequestSpec) -> dict[str, Any]:
         kwargs["sign"] = False
     if spec.body is not None:
         kwargs["body"] = spec.body
+    if spec.content_type is not None:
+        kwargs["content_type"] = spec.content_type
     return http.request(spec.path, **kwargs)
 
 
@@ -58,6 +60,8 @@ async def async_exec_spec(http: Any, spec: RequestSpec) -> dict[str, Any]:
         kwargs["sign"] = False
     if spec.body is not None:
         kwargs["body"] = spec.body
+    if spec.content_type is not None:
+        kwargs["content_type"] = spec.content_type
     return await http.request(spec.path, **kwargs)
 
 

@@ -28,11 +28,13 @@ Web API automation is fragile: TikTok can change endpoints, signatures, and rate
 * Atomic streaming video, sound, and photo-carousel downloads (plus batch downloads with `--archive`)
 * Subtitles and plain-text transcripts
 * Disk-streamed video upload with auto hashtag/mention extraction, visibility, scheduling, and comment/duet/stitch controls
+* Photo posts of up to 35 pictures, with a title, cover, and sound
 * Likes, follows, favorites, comments, and direct messages
+* The private/public switch, blocking, and answering follow requests
 * TikTok Studio analytics for your account and posts, plus your collections, follow requests, and blocked accounts
 * Per-client proxy, locale, device profiles (Mac, Windows, Linux, Android, iOS), and request pacing
 * Proxy pools, 429/5xx/network retries, centralized `handle_exception` recovery, pluggable session storage, `RateLimiterPlugin`, `DebugRecorderPlugin`, and `HttpSigner`
-* Composable `client.services` (`users`, `feeds`, `comments`, `interact`, `search`, `hashtags`, `music`, `direct`, `live`, `analytics`) backed by shared Sans-I/O `endpoints/`
+* Composable `client.services` (`users`, `feeds`, `comments`, `interact`, `search`, `hashtags`, `music`, `direct`, `live`, `analytics`, `account`) backed by shared Sans-I/O `endpoints/`
 * Native `AsyncClient` powered directly by `curl_cffi.requests.AsyncSession`
 * Automatic `msToken` rotation, with one refresh and retry when a request is rejected
 * A full `tiktokrapi` command-line tool (browse, save/batch download, actions, upload, DM, and `doctor`)
@@ -310,6 +312,33 @@ cl.upload(
 
 To schedule a post, set `schedule_time` to a delay in seconds, from 900 (15 minutes) to 864000 (10 days). Scheduled posts cannot be private. Captions are limited to 2,200 characters. To describe hashtags and mentions yourself, pass `text_extra` instead of `auto_tags`.
 
+### Post photos (*login*)
+
+```python
+cl.photo_upload(
+    ["one.jpg", "two.png", "three.webp"],   # 1 to 35 photos, up to 50 MB each
+    "Weekend in Lagos #travel",
+    title="Three days, three photos",
+    cover=1,                                # the second photo
+    music="7016547803243022337",            # a sound ID (optional)
+    auto_tags=True,
+    visibility=2,                           # 0 = public, 1 = friends, 2 = only you
+)
+```
+
+### Manage who can follow you (*login*)
+
+```python
+cl.set_private(True)                        # False to go public again
+
+for user in cl.iter_follow_requests():
+    cl.accept_follow_request(user.id)       # or decline_follow_request
+
+cl.block("@spammer")                        # unblock to undo
+```
+
+These return TikTok's raw reply. Pass `check=True` to raise `ActionBlocked` when TikTok refuses the change.
+
 ### See how your posts are doing (*login*)
 
 ```python
@@ -372,6 +401,8 @@ tiktokrapi transcript <link>                # what is said (--vtt keeps the time
 tiktokrapi like <link>                      # --undo to unlike (also: favorite, follow)
 tiktokrapi comment <link> "Nice!"           # --reply-to <cid> for replies
 tiktokrapi upload clip.mp4 --caption "Hi #fyp" --auto-tags --visibility private
+tiktokrapi upload one.jpg two.jpg --title "Lagos" --sound <id>   # a photo post
+tiktokrapi block spammer                    # --undo to unblock
 tiktokrapi visibility <link> friends        # public | friends | private (also: delete <link>)
 tiktokrapi dm list                          # conversations and their IDs
 tiktokrapi dm send <conv_id> "Hi" --short-id 12345
@@ -383,7 +414,9 @@ tiktokrapi inbox                            # recent direct messages
 tiktokrapi notifications                    # likes, comments, and new followers (--counts for unread totals)
 tiktokrapi analytics --days 28              # views, followers, and audience (or pass a link to one of your posts)
 tiktokrapi collections                      # your collections (or @user, or a collection ID for its videos)
-tiktokrapi follow-requests                  # people waiting for your approval (also: blocked)
+tiktokrapi follow-requests                  # people waiting for you (--accept <name>, --decline <name>)
+tiktokrapi blocked                          # accounts you have blocked
+tiktokrapi privacy private                  # or public: who can follow and watch you
 tiktokrapi doctor --online                  # check Python, signer health, and session validity
 ```
 
@@ -432,6 +465,9 @@ Unless noted, list methods return `(items, next_cursor, has_more)`. Pass `next_c
 | `notifications()` | Raw recent likes, comments, and new followers; reading them clears their unread counts |
 | `notification_counts()` | Raw unread counts per group; does not mark anything as read |
 | `follow_requests()` / `iter_follow_requests()` | People waiting for you to accept their follow, on a private account; page with `max_time` |
+| `accept_follow_request(user)` / `decline_follow_request(user)` | Answer a follow request, by `@username` or numeric user ID |
+| `set_private(private=True)` | Make your account private, or public with `False` |
+| `block(user)` / `unblock(user)` | Block or unblock a `@username` or `sec_uid` |
 | `blocked_users()` / `iter_blocked_users()` | Accounts you have blocked; page with `offset` |
 | `dump_settings(path)` / `load_settings(path)` | Save or load the full client state |
 | `get_settings()` / `set_settings(settings)` | The same, as a dictionary |
@@ -568,6 +604,7 @@ These methods need a login, except for reading comments and replies. The ones th
 | Method | Description |
 |---|---|
 | `upload(video_path, caption)` | Upload and publish a video |
+| `photo_upload(images, caption="", title=..., cover=0, music=...)` | Publish 1 to 35 photos as one post |
 | `visibility(video_id, visibility=...)` | Change who can see a video |
 | `delete_video(video_id)` | Delete one of your videos |
 | `direct_inbox()` | Decoded inbox |
@@ -796,18 +833,16 @@ Last checked against TikTok on **2026-12-29**.
 | Area | Verified live |
 |---|---|
 | Session | `login_qr`, `is_session_valid`, settings save and load, `account_info`, `account_settings`, `notifications`, `notification_counts` |
-| Users & Playlists | `user_detail` (including HTML hydration fallback), `me`, `user_posts` (including `/api/creator/item_list/` fallback), `user_reposts` (including `/tiktok/v1/upvote/item/list` fallback), `user_upvotes`, `video_reposters`, `user_liked`, `user_saved`, `user_playlists`, `user_playlists_typed`, `playlist_videos`, `user_collections`, `collection_videos`, `user_followers`, `user_following`, `user_stories` |
+| Users & Playlists | `user_detail` (including HTML hydration fallback), `me`, `user_posts` (including `/api/creator/item_list/` fallback), `user_reposts` (including `/tiktok/v1/upvote/item/list` fallback), `user_upvotes`, `video_reposters`, `user_liked`, `user_saved`, `user_playlists`, `user_playlists_typed`, `playlist_videos`, `user_collections`, `collection_videos`, `blocked_users`, `follow_requests`, `user_followers`, `user_following`, `user_stories` |
 | Videos & Feeds | `fyp`, `preload`, `following_feed`, `related`, `explore_categories`, `explore`, `video_info` (including HTML hydration fallback), `video_download` (sync & async streaming), `photo_download`, `video_subtitles`, `video_transcript` |
 | Discovery & LIVE | `search`, `search_videos`, `search_users`, `search_users_typed`, `search_suggest`, `search_live`, `live_user_room`, `is_user_live`, `live_room_info`, `live_rooms_info`, `live_check_alive`, `live_gift_list`, `live_poll_messages`, `iter_live_events`, `stream_live_events` (including recovery from dropped connections and the end of a LIVE), `live_listener`, `hashtag_detail`, `hashtag_info`, `hashtag_videos`, `music_detail`, `music_videos`, `music_download` |
 | Analytics | `account_analytics`, `video_analytics` (on a photo post), `insights` |
 | Comments | `comments`, `comment_replies`, `comment`, `comment_like`, `comment_unlike`, `comment_delete` |
-| Actions | `like`, `unlike`, `follow`, `unfollow`, `favorite`, `unfavorite`, `upload`, `delete_video` |
+| Actions | `like`, `unlike`, `follow`, `unfollow`, `block`, `unblock`, `accept_follow_request`, `decline_follow_request`, `favorite`, `unfavorite`, `upload`, `photo_upload` (without a sound), `delete_video`, `set_private` |
 | Messages | `direct_inbox` (`cmd=204`), `direct_conversations` (`cmd=2006`) |
 | Client | Native `AsyncClient` (`curl_cffi.AsyncSession`) reads, iterators, and streaming download; `ServiceRegistry`/`AsyncServiceRegistry`; plugins; `FileSessionStore` |
 
 **Verified against `tiktok-48-4-2.apk` & unit-tested (not yet mutated or confirmed live on web):** `direct_send` (`cmd=100`), `direct_messages` (`cmd=301`), `direct_conversation_info` (`cmd=608`), `direct_create_conversation` (`cmd=609`), `direct_mark_read` (`cmd=604`), `direct_delete_conversation` (`cmd=603`), `direct_delete_message` (`cmd=701`), `direct_recall_message` (`cmd=702`), `direct_react` (`cmd=705`), `direct_typing` (`cmd=411`), `repost`/`unrepost`, `live_send_chat`, password login, `login_email_code`, `login_by_sessionid`, `comment_reply`, `direct_relations` (returned `status_code=4`), `visibility`, and `ProxyPool`.
-
-**Confirmed only on an account with empty lists:** `blocked_users` and `follow_requests`.
 
 ## Development
 

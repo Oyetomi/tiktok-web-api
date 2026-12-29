@@ -30,6 +30,7 @@ from .im_proto import (
     SendMessageResult,
 )
 from .live import AsyncLiveListener, LiveListener
+from .mixins.account import AccountMixin
 from .mixins.analytics import AnalyticsMixin
 from .mixins.auth import AuthMixin
 from .mixins.comment import CommentMixin
@@ -205,6 +206,7 @@ class Client(
     LiveMixin,
     UploadMixin,
     AnalyticsMixin,
+    AccountMixin,
 ):
     """TikTok web client (instagrapi-style).
 

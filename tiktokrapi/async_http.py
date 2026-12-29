@@ -456,6 +456,7 @@ class AsyncHttpClient:
             referer=spec.referer,
             sign=spec.sign,
             body=spec.body,
+            content_type=spec.content_type,
         )
 
     async def request(
@@ -471,6 +472,7 @@ class AsyncHttpClient:
         referer: str | None = None,
         sign: bool = True,
         body: str | None = None,
+        content_type: str | None = None,
         _retried: bool = False,
         _rate_retry: int = 0,
         _handler_retry: int = 0,
@@ -494,6 +496,8 @@ class AsyncHttpClient:
         }
         if method == "POST" and self.cookies.get("tt_csrf_token"):
             headers["tt-csrf-token"] = self.cookies["tt_csrf_token"]
+        if content_type:
+            headers["Content-Type"] = content_type
 
         ctx = RequestContext(
             method=method,
@@ -522,6 +526,7 @@ class AsyncHttpClient:
                 referer=referer,
                 sign=sign,
                 body=body,
+                content_type=content_type,
                 _retried=retried,
                 _rate_retry=rate_retry,
                 _handler_retry=handler_retry,

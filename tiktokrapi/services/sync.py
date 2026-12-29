@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from ..http import HttpClient
 from ..settings import DeviceProfile
 from ..types import User, Video
+from .account import AccountService
 from .analytics import AnalyticsService
 from .comments import CommentService
 from .direct import DirectService
@@ -19,6 +20,7 @@ from .search import SearchService
 from .users import UserService
 
 __all__ = [
+    "AccountService",
     "AnalyticsService",
     "CommentService",
     "DirectService",
@@ -47,6 +49,7 @@ class ServiceRegistry:
     direct: DirectService
     live: LiveService
     analytics: AnalyticsService
+    account: AccountService
 
     @classmethod
     def from_http(
@@ -105,4 +108,5 @@ class ServiceRegistry:
             direct=direct,
             live=live,
             analytics=AnalyticsService(http, resolve_video_id=vid_resolver),
+            account=AccountService(http, users=users),
         )

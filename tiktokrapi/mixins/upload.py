@@ -37,19 +37,23 @@ import string
 import time
 import uuid
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .. import config
+from .._images import image_info
 from ..endpoints.interact import post_visibility
 from ..exceptions import TikTokError, UploadError
 from ._base import _ClientMixinBase
 
 if TYPE_CHECKING:
-    from ..types import User
+    from ..types import Music, User
 
 CHUNK_SIZE = 5 * 1024 * 1024  # 5 MB
+MAX_PHOTOS = 35
+MAX_PHOTO_BYTES = 50 * 1024 * 1024
+UPLOAD_API = "https://www.tiktok.com/top/v1"
 _TAG_TOKEN_RE = re.compile(r"(?:^|(?<=\s))([#@])([A-Za-z0-9_.]+)")
 
 
@@ -175,45 +179,17 @@ class UploadMixin(_ClientMixinBase):
         Returns:
             Server response JSON.
         """
-        from requests_auth_aws_sigv4 import AWSSigV4
-
         path = Path(video_path)
         if not path.exists():
             raise UploadError(f"video not found: {path}")
         file_size = path.stat().st_size
         if file_size <= 0:
             raise UploadError(f"video file is empty: {path}")
-        if len(caption) > 2200:
-            raise UploadError("caption max 2200 chars")
-        try:
-            post_visibility(visibility)
-        except ValueError as exc:
-            raise UploadError(str(exc)) from None
-        if schedule_time and (schedule_time > 864_000 or schedule_time < 900):
-            raise UploadError("schedule_time must be 900-864000 (15min-10days)")
-        if schedule_time and visibility == 2:
-            raise UploadError("scheduled posts cannot be private")
-
-        resolved_text_extra = text_extra
-        if resolved_text_extra is None and auto_tags and caption:
-            resolved_text_extra = extract_caption_tags(
-                caption,
-                resolve_user=lambda handle: self.user_detail(unique_id=handle),
-            )
+        self._check_post_options(caption, schedule_time, visibility)
+        resolved_text_extra = self._caption_tags(caption, text_extra, auto_tags)
 
         # Step 0: warm up via tiktokstudio/upload — mints upload-scope msToken
-        self.http.raw_request(
-            "GET",
-            "https://www.tiktok.com/tiktokstudio/upload",
-            headers={"User-Agent": self.ua, "Accept": "text/html"},
-            timeout=config.DEFAULT_TIMEOUT,
-        )
-        self.http.raw_request(
-            "GET",
-            "https://www.tiktok.com/tiktokstudio",
-            headers={"User-Agent": self.ua, "Accept": "text/html"},
-            timeout=config.DEFAULT_TIMEOUT,
-        )
+        self._warm_up_studio()
 
         # Step 1: create project (unsigned — TikTok web bundle doesn't sign this)
         creation_id = _random_creation_id()
@@ -240,21 +216,7 @@ class UploadMixin(_ClientMixinBase):
             raise UploadError(f"project create failed: {proj}")
 
         # Step 2: get upload auth (AWS SigV4 creds)
-        auth_resp = self.http.request(
-            "/api/v1/video/upload/auth/",
-            params={},
-            from_page="upload",
-        )
-        if "video_token_v5" not in auth_resp:
-            raise UploadError(f"upload auth failed: {auth_resp}")
-        token = auth_resp["video_token_v5"]
-        aws_auth = AWSSigV4(
-            "vod",
-            region=aws_region,
-            aws_access_key_id=token["access_key_id"],
-            aws_secret_access_key=token["secret_acess_key"],  # typo is in TikTok's API
-            aws_session_token=token["session_token"],
-        )
+        aws_auth = self._upload_auth("vod", aws_region)
 
         # Step 3: ApplyUploadInner — get TOS upload host + video ID
         apply_url = (
@@ -391,6 +353,260 @@ class UploadMixin(_ClientMixinBase):
             poster_delay=int(poster_delay),
         )
         return self._publish_post(post_payload)
+
+    @staticmethod
+    def _check_post_options(caption: str, schedule_time: int, visibility: int) -> None:
+        if len(caption) > 2200:
+            raise UploadError("caption max 2200 chars")
+        try:
+            post_visibility(visibility)
+        except ValueError as exc:
+            raise UploadError(str(exc)) from None
+        if schedule_time and (schedule_time > 864_000 or schedule_time < 900):
+            raise UploadError("schedule_time must be 900-864000 (15min-10days)")
+        if schedule_time and visibility == 2:
+            raise UploadError("scheduled posts cannot be private")
+
+    def _caption_tags(
+        self, caption: str, text_extra: list[dict] | None, auto_tags: bool
+    ) -> list[dict] | None:
+        if text_extra is None and auto_tags and caption:
+            return extract_caption_tags(
+                caption, resolve_user=lambda handle: self.user_detail(unique_id=handle)
+            )
+        return text_extra
+
+    def _warm_up_studio(self) -> None:
+        for page in ("tiktokstudio/upload", "tiktokstudio"):
+            self.http.raw_request(
+                "GET",
+                f"https://www.tiktok.com/{page}",
+                headers={"User-Agent": self.ua, "Accept": "text/html"},
+                timeout=config.DEFAULT_TIMEOUT,
+            )
+
+    def _upload_auth(self, service: str, region: str) -> Any:
+        """Temporary AWS credentials for TikTok's video (`vod`) or image (`imagex`) storage."""
+        from requests_auth_aws_sigv4 import AWSSigV4
+
+        reply = self.http.request("/api/v1/video/upload/auth/", params={}, from_page="upload")
+        token = reply.get("video_token_v5")
+        if service == "imagex":
+            token = reply.get("image_token_v5") or token
+        if not token:
+            raise UploadError(f"upload auth failed: {reply}")
+        return AWSSigV4(
+            service,
+            region=region,
+            aws_access_key_id=token["access_key_id"],
+            aws_secret_access_key=token["secret_acess_key"],  # typo is in TikTok's API
+            aws_session_token=token["session_token"],
+        )
+
+    def photo_upload(
+        self,
+        images: Sequence[str | Path],
+        caption: str = "",
+        *,
+        title: str = "",
+        cover: int = 0,
+        music: str | Music | None = None,
+        text_extra: list[dict] | None = None,
+        auto_tags: bool = False,
+        visibility: int = 0,  # 0=public, 1=friends, 2=private
+        allow_comment: bool = True,
+        schedule_time: int = 0,
+        aws_region: str = "ap-singapore-1",
+        max_retries: int = 3,
+        progress_callback: Callable[[int, int], None] | None = None,
+    ) -> dict:
+        """Publish 1 to 35 photos (PNG, JPEG, or WebP, up to 50 MB each) as one post.
+
+        Args:
+            images: photo paths, in the order they should appear
+            caption: post text (max 2200 chars)
+            title: optional headline shown above the caption
+            cover: which photo to use as the cover, counting from 0
+            music: sound ID or `Music` to play with the photos
+            text_extra, auto_tags, visibility, schedule_time: as for `upload()`
+            max_retries: attempts per photo on a transient network/5xx failure
+            progress_callback: optional `callback(photos_uploaded, total_photos)`
+
+        Returns:
+            Server response JSON.
+        """
+        paths = [Path(p) for p in ([images] if isinstance(images, (str, Path)) else images)]
+        if not 1 <= len(paths) <= MAX_PHOTOS:
+            raise UploadError(f"a photo post needs 1 to {MAX_PHOTOS} photos")
+        if not 0 <= cover < len(paths):
+            raise UploadError(f"cover must be between 0 and {len(paths) - 1}")
+        self._check_post_options(caption, schedule_time, visibility)
+        sizes = []
+        for path in paths:  # check every photo before uploading any
+            if not path.is_file():
+                raise UploadError(f"photo not found: {path}")
+            if path.stat().st_size > MAX_PHOTO_BYTES:
+                raise UploadError(f"photo is larger than 50 MB: {path}")
+            try:
+                sizes.append(image_info(path.read_bytes())[1:])
+            except ValueError as exc:
+                raise UploadError(f"{path}: {exc}") from None
+        tags = self._caption_tags(caption, text_extra, auto_tags)
+        sound = self.music_info(music) if isinstance(music, str) else music
+
+        self._warm_up_studio()
+        auth = self._upload_auth("imagex", aws_region)
+        uploaded: list[dict[str, Any]] = []
+        for path, (width, height) in zip(paths, sizes, strict=True):
+            uri = self._upload_photo(path.read_bytes(), auth, attempts=max(1, int(max_retries)))
+            uploaded.append(
+                {"id": str(uuid.uuid4()), "uri": uri, "width_px": width, "height_px": height}
+            )
+            if progress_callback is not None:
+                progress_callback(len(uploaded), len(paths))
+        return self._publish_post(
+            self._build_photo_payload(
+                photos=uploaded,
+                cover=cover,
+                title=title,
+                caption=caption,
+                text_extra=tags or [],
+                sound=sound,
+                visibility=visibility,
+                allow_comment=allow_comment,
+                schedule_time=schedule_time,
+            )
+        )
+
+    def _upload_photo(self, data: bytes, auth: Any, *, attempts: int) -> str:
+        """Store one image and return the URI that TikTok knows it by."""
+        query = "Version=2018-08-01&ServiceId=photomode"
+        url = f"{UPLOAD_API}?Action=ApplyImageUpload&{query}&FileSize={len(data)}"
+        r = self.http.raw_request(
+            "GET",
+            url,
+            headers=_aws_sign_headers(auth, "GET", url, ua=self.ua),
+            timeout=config.DEFAULT_TIMEOUT,
+        )
+        address = self._upload_result(r, "ApplyImageUpload").get("UploadAddress") or {}
+        try:
+            host, session_key = address["UploadHosts"][0], address["SessionKey"]
+            store = address["StoreInfos"][0]
+            target, permit = f"https://{host}/upload/v1/{store['StoreUri']}", store["Auth"]
+        except (KeyError, IndexError) as exc:
+            raise UploadError(f"ApplyImageUpload gave no upload address: {exc}") from None
+
+        error = ""
+        for attempt in range(attempts):
+            if attempt:
+                time.sleep(min(8.0, 2.0 ** (attempt - 1)))
+            try:
+                r = self.http.raw_request(
+                    "POST",
+                    target,
+                    data=data,
+                    headers={
+                        "Authorization": permit,
+                        "Content-CRC32": _crc32_hex(data),
+                        "Content-Type": "application/octet-stream",
+                        "Content-Disposition": 'attachment; filename="undefined"',
+                        "User-Agent": self.ua,
+                    },
+                    timeout=120,
+                    ingest_cookies=False,
+                    retry_transient=False,
+                )
+            except TikTokError as exc:
+                error = str(exc)
+                continue
+            if r.status_code == 200:
+                break
+            error = f"status {r.status_code} {r.text[:200]}"
+        else:
+            raise UploadError(f"photo upload failed: {error}")
+
+        url = f"{UPLOAD_API}?Action=CommitImageUpload&{query}"
+        body = json.dumps({"SessionKey": session_key})
+        headers = _aws_sign_headers(auth, "POST", url, body=body, ua=self.ua)
+        r = self.http.raw_request(
+            "POST",
+            url,
+            data=body,
+            headers={**headers, "Content-Type": "text/plain"},
+            timeout=config.DEFAULT_TIMEOUT,
+            repeatable=True,
+        )
+        results = self._upload_result(r, "CommitImageUpload").get("Results") or [{}]
+        if not results[0].get("Uri"):
+            raise UploadError(f"CommitImageUpload gave no photo URI: {results}")
+        return str(results[0]["Uri"])
+
+    @staticmethod
+    def _upload_result(response: Any, step: str) -> dict[str, Any]:
+        try:
+            result = response.json().get("Result") if response.status_code == 200 else None
+        except Exception:
+            result = None
+        if not isinstance(result, dict):
+            raise UploadError(f"{step} failed: {response.status_code} {response.text[:200]}")
+        return result
+
+    @staticmethod
+    def _build_photo_payload(
+        *,
+        photos: list[dict[str, Any]],
+        cover: int,
+        title: str,
+        caption: str,
+        text_extra: list[dict],
+        sound: Music | None,
+        visibility: int,
+        allow_comment: bool,
+        schedule_time: int,
+    ) -> dict[str, Any]:
+        info: dict[str, Any] = {"text": caption, "text_extra": text_extra, "markup_text": caption}
+        if sound is not None:
+            info["music_info"] = {
+                "music_id_string": sound.id,
+                "music_title": sound.title,
+                "music_author": sound.author_name or "",
+                "music_url": sound.play_url or "",
+                "music_begin_time": 0,
+                "music_end_time": sound.duration,
+                "origin_volume": "100",
+                "music_volume": "100",
+                "music_album": sound.cover_medium or sound.cover_large or sound.cover_thumb or "",
+                "music_type": 1,
+            }
+        common: dict[str, Any] = {
+            "geofencing_regions": [],
+            "tcm_params": '{"commerce_toggle_info":{}}',
+            "anchors": [],
+            "privacy_setting_info": {
+                "visibility_type": post_visibility(visibility),
+                "allow_duet": 0,
+                "allow_stitch": 0,
+                "allow_comment": int(allow_comment),
+            },
+        }
+        if schedule_time > 0:
+            common["schedule_time"] = schedule_time + int(time.time())
+        return {
+            "post_common_info": {
+                "creation_id": _random_creation_id(),
+                "enter_post_page_from": 1,
+                "post_type": 4,
+            },
+            "feature_common_info_list": [common],
+            "single_post_req_list": [
+                {
+                    "batch_index": 0,
+                    "aweme_type": 150,
+                    "image_post_content": {"title": title, "images": photos, "cover": photos[cover]},
+                    "single_post_feature_info": info,
+                }
+            ],
+        }
 
     def _build_post_payload(
         self,

@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -654,6 +654,33 @@ class AsyncClient:
         if self._sync_adapter is not None:
             return await self._call_adapter("notification_counts", source=source)
         return await self.services.users.notification_counts(source=source)
+
+    # --- Account ----------------------------------------------------------------------------
+
+    async def set_private(self, private: bool = True, *, check: bool = False) -> dict[str, Any]:
+        if self._sync_adapter is not None:
+            return await self._call_adapter("set_private", private, check=check)
+        return await self.services.account.set_private(private, check=check)
+
+    async def block(self, user: str, *, check: bool = False) -> dict[str, Any]:
+        if self._sync_adapter is not None:
+            return await self._call_adapter("block", user, check=check)
+        return await self.services.account.block(user, check=check)
+
+    async def unblock(self, user: str, *, check: bool = False) -> dict[str, Any]:
+        if self._sync_adapter is not None:
+            return await self._call_adapter("unblock", user, check=check)
+        return await self.services.account.unblock(user, check=check)
+
+    async def accept_follow_request(self, user: str, *, check: bool = False) -> dict[str, Any]:
+        if self._sync_adapter is not None:
+            return await self._call_adapter("accept_follow_request", user, check=check)
+        return await self.services.account.accept_follow_request(user, check=check)
+
+    async def decline_follow_request(self, user: str, *, check: bool = False) -> dict[str, Any]:
+        if self._sync_adapter is not None:
+            return await self._call_adapter("decline_follow_request", user, check=check)
+        return await self.services.account.decline_follow_request(user, check=check)
 
     # --- Analytics --------------------------------------------------------------------------
 
@@ -1577,6 +1604,11 @@ class AsyncClient:
         self, video_path: str | Path, caption: str = "", **kwargs: Any
     ) -> dict[str, Any]:
         return await self._run_in_sync_bridge("upload", video_path, caption, **kwargs)
+
+    async def photo_upload(
+        self, images: Sequence[str | Path], caption: str = "", **kwargs: Any
+    ) -> dict[str, Any]:
+        return await self._run_in_sync_bridge("photo_upload", images, caption, **kwargs)
 
     async def delete_video(self, aweme_id: str, *, check: bool = False) -> dict[str, Any]:
         if self._sync_adapter is not None:
