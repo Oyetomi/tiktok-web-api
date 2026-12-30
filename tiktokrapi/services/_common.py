@@ -4,7 +4,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from .. import config
 from ..endpoints import RequestSpec
 from ..settings import DeviceProfile
 
@@ -70,7 +69,7 @@ def resolve_ua(http: Any, get_ua: Callable[[], str | None] | None = None) -> str
         ua = get_ua()
         if ua:
             return ua
-    return str(getattr(http, "ua", None) or config.UA)
+    return str(getattr(http, "ua", None) or DeviceProfile().ua)
 
 
 def resolve_device(

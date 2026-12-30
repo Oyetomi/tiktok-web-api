@@ -13,6 +13,10 @@ class AuthError(TikTokError):
     """Session invalid, expired, or missing required cookies."""
 
 
+class LoginRequired(AuthError):
+    """TikTok only answers this request to a logged-in user. This can depend on the country."""
+
+
 class SignatureError(TikTokError):
     """Server rejected signed URL — likely stale signer or bad payload."""
 

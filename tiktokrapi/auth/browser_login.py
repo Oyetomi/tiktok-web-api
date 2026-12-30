@@ -254,19 +254,10 @@ def browser_login(
                 cookies = _get_tiktok_cookies(cdp)
                 if cookies.get("sessionid") or cookies.get("sid_tt"):
                     ua = str(_eval(cdp, "navigator.userAgent") or "")
-                    device = (
-                        DeviceProfile.mobile_android()
-                        if "Android" in ua or "Mobile" in ua
-                        else DeviceProfile.desktop_mac()
-                    )
-                    if ua:
-                        device.ua = ua
-                        if ua.startswith("Mozilla/"):
-                            device.browser_version = ua[len("Mozilla/") :]
                     log(f"logged in ({len(cookies)} cookies captured)")
                     return ClientSettings(
                         cookies=cookies,
-                        device=device,
+                        device=DeviceProfile.from_ua(ua),
                         verify_fp=cookies.get("s_v_web_id", ""),
                         proxy=proxy,
                     )

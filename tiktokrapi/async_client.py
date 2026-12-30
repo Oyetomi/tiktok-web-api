@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import config, exceptions
+from ._browser import app_language, page_details
 from ._direct_engine import DirectEvent
 from .async_http import AsyncHttpClient
 from .auth.cdp import harvest_cdp_settings
@@ -117,10 +118,11 @@ class AsyncClient:
 
         self.device = (device or base.device).model_copy()
         if ua is not None:
-            self.device.ua = ua
+            self.device = self.device.with_ua(ua)
 
         self.cookies = merged_cookies
         self.device_id = device_id or base.device_id or random_device_id()
+        self._own_device_id = device_id is not None
         self.verify_fp = verify_fp or base.verify_fp or self.cookies.get("s_v_web_id", "")
         self.odin_id = odin_id or base.odin_id or ""
         self.im_host = im_host or base.im_host
@@ -177,6 +179,7 @@ class AsyncClient:
         )
         self.http.actions = self.actions
         self.cookies = self.http.cookies
+        self.device = self.http.device  # one object, so that set_locale() reaches every request
         self.services = AsyncServiceRegistry.from_http(
             self.http,
             get_im_host=lambda: self.im_host,
@@ -384,10 +387,23 @@ class AsyncClient:
             if old_ms and not rotated:
                 self.http._clear_ms_token()
                 self.cookies.pop("msToken", None)
+            self._learn_from_page(r.text)
         except Exception:
             pass
         finally:
             self._needs_warmup = False
+
+    def _learn_from_page(self, html: str) -> None:
+        """Use the device ID and region that TikTok gave this browser, as its website does."""
+        page = page_details(html)
+        if not page.device_id:
+            return
+        if self._own_device_id:
+            page = page._replace(device_id=self.device_id, device_id_created="")
+        self.http.page = page
+        if page.device_id != self.device_id:
+            self.device_id = self.http.device_id = page.device_id
+            self._persist_state()
 
     def use(self, plugin: Any) -> AsyncClient:
         if self._sync_adapter is not None:
@@ -450,10 +466,8 @@ class AsyncClient:
         if self._sync_adapter is not None:
             self._sync_adapter.set_device(device)
             return
-        self.device = device.model_copy()
-        self.ua = self.device.ua
-        self.http.device = self.device
-        self.http.ua = self.ua
+        self.http.use_device(device)
+        self.device, self.ua = self.http.device, self.http.ua
         self.signer.ua = self.ua
 
     def set_locale(
@@ -462,9 +476,8 @@ class AsyncClient:
         if self._sync_adapter is not None:
             self._sync_adapter.set_locale(language, region=region, tz_name=tz_name)
             return
-        self.device.app_language = language
         self.device.browser_language = language
-        self.device.webcast_language = language
+        self.device.app_language = self.device.webcast_language = app_language(language)
         if region is not None:
             self.device.region = region
             self.device.priority_region = region

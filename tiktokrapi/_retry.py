@@ -5,6 +5,7 @@ have carried it out, because repeating a comment that did go through would post 
 """
 from __future__ import annotations
 
+LOGIN_FIRST = 2483  # "Please login your account first", with nothing else in the answer
 TRANSIENT_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
 
 _READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})

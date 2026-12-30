@@ -78,10 +78,9 @@ class MemorySessionStore:
 class ProxyPool:
     """Thread-safe pluggable proxy rotator (`round_robin` or `on_error`).
 
-    Set `sticky_when_authenticated=True` to prevent per-request IP hopping when
-    a client holds a logged-in TikTok session (mirrors instagrapi's best practice
-    of pinning one proxy per authenticated account while rotating freely for
-    anonymous scraping).
+    A logged-in client stays on one proxy unless it fails, because an account that
+    changes address on every request looks stolen. Pass `sticky_when_authenticated=False`
+    to rotate even then.
     """
 
     def __init__(
@@ -89,7 +88,7 @@ class ProxyPool:
         proxies: list[str],
         *,
         strategy: Literal["on_error", "round_robin"] = "on_error",
-        sticky_when_authenticated: bool = False,
+        sticky_when_authenticated: bool = True,
     ):
         cleaned = [p.strip() for p in proxies if p and p.strip()]
         if not cleaned:

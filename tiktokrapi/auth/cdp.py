@@ -198,14 +198,8 @@ def harvest_cdp_settings(
             "but no `sessionid` — log into TikTok in that browser first."
         )
 
-    device = DeviceProfile.mobile_android() if "Android" in ua or "Mobile" in ua else DeviceProfile.desktop_mac()
-    if ua:
-        device.ua = ua
-        if ua.startswith("Mozilla/"):
-            device.browser_version = ua[len("Mozilla/") :]
-
     return ClientSettings(
         cookies=cookies,
-        device=device,
+        device=DeviceProfile.from_ua(ua),
         verify_fp=cookies.get("s_v_web_id", ""),
     )

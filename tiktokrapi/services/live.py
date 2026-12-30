@@ -299,7 +299,7 @@ class LiveService:
         ua = resolve_ua(self.http, self._get_ua)
         device = resolve_device(self.http, self._get_device)
         ws = self.http.ws_connect(
-            socket_url(handshake, state, room_id, device=device, ua=ua),
+            socket_url(handshake, state, room_id, device=device, ua=ua, tz_name=self.http.time_zone),
             headers={"User-Agent": ua, "Origin": config.API_BASE},
             timeout=config.DEFAULT_TIMEOUT,
         )
@@ -681,7 +681,7 @@ class AsyncLiveService:
         ua = resolve_ua(self.http, self._get_ua)
         device = resolve_device(self.http, self._get_device)
         async with self.http.ws_connect(
-            socket_url(handshake, state, room_id, device=device, ua=ua),
+            socket_url(handshake, state, room_id, device=device, ua=ua, tz_name=self.http.time_zone),
             headers={"User-Agent": ua, "Origin": config.API_BASE},
             timeout=config.DEFAULT_TIMEOUT,
         ) as ws:

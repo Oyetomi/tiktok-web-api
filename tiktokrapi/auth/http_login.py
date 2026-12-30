@@ -22,6 +22,7 @@ REGION_HASH_SALT = "aDy0TUhtql92P7hScCs97YWMT-jub2q9"
 PASSPORT_AID = 1459
 ACCOUNT_SDK_VERSION = '"1.0.19"'
 LOGIN_PAGE_URL = f"{config.API_BASE}/login/phone-or-email/email"
+PAGE = "text/html,application/xhtml+xml"
 QR_LOGIN_REFERER = f"{config.API_BASE}/login/qrcode"
 REGION_HOSTS = (
     "https://login-us.www.tiktok.com",
@@ -147,7 +148,7 @@ def discover_passport_region(
                 **client.ticket_guard.sign_headers(path),
             }
             r = client.http.session.post(
-                url, data=body, headers=headers, timeout=config.DEFAULT_TIMEOUT
+                url, data=body, headers=client.http.browser_headers("POST", url, headers), timeout=config.DEFAULT_TIMEOUT
             )
             client.http._ingest_set_cookie(r)
             client.ticket_guard.ingest_response_headers(r.headers)
@@ -250,10 +251,11 @@ def _ensure_login_warmup(client: Client) -> None:
     """Warm up login page + TicketGuard cookie + msToken before passport calls."""
     r0 = client.http.session.get(
         LOGIN_PAGE_URL,
-        headers={"User-Agent": client.ua, "Accept": "text/html,application/xhtml+xml"},
+        headers=client.http.browser_headers("GET", LOGIN_PAGE_URL, {"Accept": PAGE}),
         timeout=config.DEFAULT_TIMEOUT,
     )
     client.http._ingest_set_cookie(r0)
+    client._learn_from_page(r0.text)
     tg_cookie = client.ticket_guard.client_data_cookie(scene="login")
     client.http.cookies["tt_ticket_guard_client_data"] = tg_cookie
     client.http.session.cookies.set(
@@ -270,7 +272,7 @@ def _passport_common_query(client: Client, extra: dict[str, str] | None = None) 
         "unified_sdk": "1",
         "multi_login": "1",
         "device_id": client.device_id,
-        "region": client.device.region,
+        "region": client.http.region,
         "language": client.device.app_language.split("-")[0],
         "locale": client.device.app_language,
     }
@@ -306,7 +308,7 @@ def _passport_post(
         **client.ticket_guard.sign_headers(path),
     }
     resp = client.http.session.post(
-        url, data=body, headers=headers, timeout=config.DEFAULT_TIMEOUT
+        url, data=body, headers=client.http.browser_headers("POST", url, headers), timeout=config.DEFAULT_TIMEOUT
     )
     client.http._ingest_set_cookie(resp)
     client.cookies = dict(client.http.cookies)
@@ -459,7 +461,7 @@ def http_login(
             normalized,
             password,
             aid=PASSPORT_AID,
-            region=client.device.region,
+            region=client.http.region,
             language=client.device.app_language.split("-")[0],
             locale=client.device.app_language,
             device_id=client.device_id,
@@ -485,7 +487,7 @@ def http_login(
             **client.ticket_guard.sign_headers(path),
         }
         resp = client.http.session.post(
-            url, data=body_str, headers=headers, timeout=config.DEFAULT_TIMEOUT
+            url, data=body_str, headers=client.http.browser_headers("POST", url, headers), timeout=config.DEFAULT_TIMEOUT
         )
         client.http._ingest_set_cookie(resp)
         client.cookies = dict(client.http.cookies)
@@ -574,12 +576,11 @@ def start_qr_login(client: Client, *, next_url: str = config.API_BASE) -> QRLogi
     url = client.signer.sign(f"{config.API_BASE}{path}?{urlencode(qp)}")
     r = client.http.session.get(
         url,
-        headers={
-            "User-Agent": client.ua,
+        headers=client.http.browser_headers("GET", url, {
             "Referer": QR_LOGIN_REFERER,
             "Accept": "application/json, text/javascript",
             **client.ticket_guard.sign_headers(path),
-        },
+        }),
         timeout=config.DEFAULT_TIMEOUT,
     )
     client.http._ingest_set_cookie(r)
@@ -630,12 +631,11 @@ def poll_qr_login(
             try:
                 r = client.http.session.get(
                     url,
-                    headers={
-                        "User-Agent": client.ua,
+                    headers=client.http.browser_headers("GET", url, {
                         "Referer": QR_LOGIN_REFERER,
                         "Accept": "application/json, text/javascript",
                         **client.ticket_guard.sign_headers(path),
-                    },
+                    }),
                     timeout=config.DEFAULT_TIMEOUT,
                 )
             except Exception:
@@ -660,7 +660,9 @@ def poll_qr_login(
                 if redirect_url:
                     r_redir = client.http.session.get(
                         redirect_url,
-                        headers={"User-Agent": client.ua, "Referer": QR_LOGIN_REFERER},
+                        headers=client.http.browser_headers(
+                            "GET", redirect_url, {"Accept": PAGE, "Referer": QR_LOGIN_REFERER}
+                        ),
                         timeout=config.DEFAULT_TIMEOUT,
                     )
                     client.http._ingest_set_cookie(r_redir)

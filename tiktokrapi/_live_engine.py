@@ -254,7 +254,7 @@ def end_event(room_id: str) -> LiveEvent:
 
 
 def socket_url(
-    handshake: WebcastFetchResult, state: StreamState, room_id: str, *, device: Any, ua: str
+    handshake: WebcastFetchResult, state: StreamState, room_id: str, *, device: Any, ua: str, tz_name: str
 ) -> str:
     """The socket address for this handshake, resuming from where `state` has read to."""
     return ep_live.webcast_ws_url(
@@ -268,7 +268,7 @@ def socket_url(
         app_language=getattr(device, "app_language", "en"),
         browser_language=getattr(device, "browser_language", "en-US"),
         browser_platform=getattr(device, "browser_platform", "MacIntel"),
-        tz_name=getattr(device, "tz_name", "UTC"),
+        tz_name=tz_name,
         screen_width=getattr(device, "screen_width", 1440),
         screen_height=getattr(device, "screen_height", 900),
     )

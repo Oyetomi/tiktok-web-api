@@ -2301,6 +2301,8 @@ def _explain(exc: Exception, args: argparse.Namespace) -> tuple[str, str]:
     if isinstance(exc, exceptions.LoginError) and "QR login" in text:
         reason = {"expired": "The QR code expired.", "refuse": "The login was declined on your phone."}
         return reason.get(exc.code, "Nobody scanned the QR code in time."), "Get a new code: tiktokrapi login qr"
+    if isinstance(exc, exceptions.LoginRequired):
+        return "TikTok only shows this to logged-in users from your connection.", "Log in with: tiktokrapi login"
     if isinstance(exc, exceptions.AuthError) and not logging_in:
         if text.startswith("Not logged in"):
             return "You are not logged in.", "Log in with: tiktokrapi login"

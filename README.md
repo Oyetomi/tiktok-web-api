@@ -772,6 +772,7 @@ except TikTokError as e:
 | Exception | Raised when |
 |---|---|
 | `AuthError` | The session is missing, expired, or refused (HTTP 401/403) |
+| `LoginRequired` | TikTok only answers this to a logged-in user. It depends on the country: from the US, for example, video search needs a login. Also an `AuthError` |
 | `RateLimited` | TikTok returned HTTP 429 and any retries ran out |
 | `NetworkError` | The connection or proxy failed, or TikTok returned a server error, and any retries ran out |
 | `LiveDisconnected` | The connection to a LIVE was lost and could not be restored (a kind of `NetworkError`) |
@@ -802,6 +803,18 @@ cl = Client(
 )
 cl.set_locale("en-GB", region="GB", tz_name="Europe/London")
 ```
+
+### Browser identity
+
+The client presents itself as one ordinary browser, and every request says the same thing about it:
+
+* **Browser:** the newest Chrome that `curl_cffi` can imitate. The user agent, the client hints, the query, and the TLS connection all name the same version and system. Pass `ua=` to use your own browser's user agent, and the rest follows it.
+* **Device ID and region:** the ones TikTok gives the client when it loads its first page. A login keeps its device ID in `settings.json`.
+* **Time zone:** your computer's. Behind a proxy it is not sent, and New York is used instead. The same goes for Windows, where it can't be read.
+
+If you use a proxy, call `set_locale()` with the region and time zone of the proxy, so that they agree. For a login, use the same proxy every time.
+
+This keeps the client from contradicting itself. It does not make scripted likes or follows count, and it does not get around limits or CAPTCHAs.
 
 Reading has no delay by default. Set `delay_range` for anything beyond a few requests.
 
@@ -854,7 +867,7 @@ cl = Client(
 )
 ```
 
-By default the pool moves to the next proxy whenever a request is retried, or when TikTok rejects a token. With `max_retries=0`, a dead proxy raises `NetworkError` and stays selected. Use `strategy="round_robin"` to switch on every request, and add `sticky_when_authenticated=True` to stay on one proxy while logged in.
+By default the pool moves to the next proxy whenever a request is retried, or when TikTok rejects a token. With `max_retries=0`, a dead proxy raises `NetworkError` and stays selected. Use `strategy="round_robin"` to switch on every request. A logged-in client still stays on one proxy until it fails, unless you pass `sticky_when_authenticated=False`.
 
 Actions such as commenting, liking, messaging, and publishing a video are retried only when TikTok cannot have carried them out: after HTTP 429, or when no connection was made. If the connection drops later than that, the action raises `NetworkError` instead of risking a duplicate, so check whether it went through before you try again.
 
@@ -972,6 +985,7 @@ tiktokrapi/
 ├── services/        Composable dependency-injected sync & async domain services
 ├── pagination.py    Shared sync & async paginators with stuck-cursor and dedupe guards
 ├── cache.py         Bounded thread-safe LRU+TTL cache
+├── _browser.py      One consistent browser: headers, TLS version, region, and time zone
 ├── pacing.py        ActionLimits and ActionPacer: pauses, limits, and breaks for actions
 ├── plugins.py       Plugin, RateLimiterPlugin, DebugRecorderPlugin, ProxyPool, SessionStore
 ├── settings.py      DeviceProfile presets (Mac/Win/Linux/Android/iOS) and ClientSettings

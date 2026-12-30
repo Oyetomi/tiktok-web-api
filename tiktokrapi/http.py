@@ -15,7 +15,8 @@ from curl_cffi import CurlError
 from curl_cffi import requests as curl_requests
 
 from . import config, exceptions
-from ._retry import TRANSIENT_HTTP_STATUSES, is_repeatable, retry_error, retry_status
+from ._browser import BrowserIdentity, tls_target
+from ._retry import LOGIN_FIRST, TRANSIENT_HTTP_STATUSES, is_repeatable, retry_error, retry_status
 from .endpoints import RequestSpec
 from .pacing import ActionPacer, next_slot
 from .plugins import ProxyPool, RequestContext, SignerProtocol
@@ -26,7 +27,7 @@ HttpMethod = Literal["GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD", "TRACE",
 MAX_HANDLER_RETRIES = 2
 
 
-class HttpClient:
+class HttpClient(BrowserIdentity):
     """Cookie-bearing curl_cffi session with chrome impersonation, auto-signing,
     Set-Cookie/X-Ms-Token propagation, jittered pacing, proxy rotation, retry/backoff,
     plugin hooks, centralized exception recovery, and singleflight refresh-on-rejection."""
@@ -54,7 +55,7 @@ class HttpClient:
         self.signer = signer
         self.device = device.model_copy() if device is not None else DeviceProfile()
         if ua is not None:
-            self.device.ua = ua
+            self.device = self.device.with_ua(ua)
         if impersonate is not None:
             self.device.impersonate = impersonate
         self.ua = self.device.ua
@@ -71,7 +72,7 @@ class HttpClient:
 
         self.closed = False
         self.session: curl_requests.Session[Any] = curl_requests.Session(
-            impersonate=self.device.impersonate
+            impersonate=cast(Any, self.device.impersonate or tls_target(self.ua))
         )
         # Re-entrant locks serialize curl_cffi session access across threads (e.g. AsyncClient)
         self._session_lock = threading.RLock()
@@ -173,38 +174,6 @@ class HttpClient:
         if self.backoff_base > 0:
             time.sleep(self.backoff_base * (2 ** retry_index))
 
-    def _base_params(self, **overrides: Any) -> dict[str, str]:
-        """Standard query params present on every signed call."""
-        d = self.device
-        p = {
-            "aid": config.AID,
-            "app_language": d.app_language,
-            "app_name": config.APP_NAME,
-            "browser_language": d.browser_language,
-            "browser_name": d.browser_name,
-            "browser_online": "true",
-            "browser_platform": d.browser_platform,
-            "browser_version": d.browser_version,
-            "channel": config.CHANNEL,
-            "cookie_enabled": "true",
-            "data_collection_enabled": "true",
-            "device_platform": d.device_platform,
-            "focus_state": "true",
-            "history_len": "5",
-            "is_fullscreen": "false",
-            "is_page_visible": "true",
-            "os": d.os,
-            "priority_region": d.priority_region,
-            "region": d.region,
-            "screen_height": str(d.screen_height),
-            "screen_width": str(d.screen_width),
-            "tz_name": d.tz_name,
-            "user_is_login": "true" if self.is_logged_in else "false",
-            "webcast_language": d.webcast_language,
-        }
-        p.update({k: str(v) for k, v in overrides.items()})
-        return p
-
     def _build_url(
         self,
         path: str,
@@ -232,7 +201,7 @@ class HttpClient:
             return self.session.request(
                 cast(HttpMethod, method.upper()),
                 signed_url,
-                headers=headers,
+                headers=self.browser_headers(method, signed_url, headers),
                 data=body,
                 timeout=config.DEFAULT_TIMEOUT,
             )
@@ -277,7 +246,7 @@ class HttpClient:
             self.set_proxy(self.proxy_pool.for_request(authenticated=self.is_logged_in))
         return self.session.ws_connect(
             url,
-            headers=headers,
+            headers=self.socket_headers(headers),
             timeout=timeout or config.DEFAULT_TIMEOUT,
         )
 
@@ -313,7 +282,7 @@ class HttpClient:
                     resp = self.session.request(
                         cast(HttpMethod, method.upper()),
                         url,
-                        headers=headers,
+                        headers=self.browser_headers(method, url, headers),
                         data=data,
                         timeout=timeout or config.DEFAULT_TIMEOUT,
                         allow_redirects=allow_redirects,
@@ -478,7 +447,6 @@ class HttpClient:
             "User-Agent": self.ua,
             "Referer": referer or config.ROOT_REFERER,
             "Accept": "*/*",
-            "Accept-Language": f"{self.device.browser_language},en;q=0.9",
         }
         if method == "POST" and self.cookies.get("tt_csrf_token"):
             headers["tt-csrf-token"] = self.cookies["tt_csrf_token"]
@@ -603,6 +571,8 @@ class HttpClient:
                     f"TikTok requested CAPTCHA verification on {ctx.path}"
                 )
             )
+        if method.upper() == "GET" and isinstance(payload, dict) and payload.get("status_code") == LOGIN_FIRST:
+            return _fail(exceptions.LoginRequired(f"TikTok needs a login to answer {ctx.path}"))
         if acting is not None:
             acting.saw_answer(path, req_params, payload)
         return payload

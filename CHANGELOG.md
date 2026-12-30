@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.2
+
+**The client no longer contradicts itself.** Each request named two versions of Chrome, looked like a page load, and always claimed to come from New York.
+
+- The user agent, client hints, query, and TLS connection now name the same browser version and system, in every device profile
+- API requests are sent as a script on the page sends them, not as a page load
+- The device ID and region are the ones TikTok gives the client, instead of a random ID and always the US
+- The time zone is your computer's, except behind a proxy or on Windows
+- Settings files from older versions are updated when they are loaded; anything you set yourself is kept
+
+**Changed**
+
+- `ProxyPool(strategy="round_robin")` keeps a logged-in client on one proxy until it fails. Pass `sticky_when_authenticated=False` for the old behavior
+- `DeviceProfile` fields such as `region` and `tz_name` are empty until you set them
+
+**Fixed**
+
+- `set_locale()` had no effect on requests
+- Logging in through your own browser on Windows or Linux saved it as a Mac
+- `set_device()` kept the TLS connection of the previous device
+- When TikTok wanted a login first, reads such as video search came back empty. They now raise the new `LoginRequired`
+
 ## 0.1.1
 
 **Actions now slow down by themselves.** TikTok flagged a test account after a few quick actions, so likes, follows, comments, posts, and messages are now spaced out and limited.
