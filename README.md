@@ -4,7 +4,7 @@
 [![License](https://img.shields.io/badge/license-MIT-green)](#license)
 [![Lint: Ruff](https://img.shields.io/badge/lint-ruff-261230?logo=ruff&logoColor=white)](https://github.com/astral-sh/ruff)
 [![Visitors](https://raw.githubusercontent.com/Oyetomi/tiktok-web-api/stats/visitors.svg)](https://github.com/Oyetomi/tiktok-web-api/tree/stats)
-[![Downloads](https://raw.githubusercontent.com/Oyetomi/tiktok-web-api/stats/downloads.svg)](https://github.com/Oyetomi/tiktok-web-api/tree/stats)
+[![Downloads](https://raw.githubusercontent.com/Oyetomi/tiktok-web-api/stats/downloads.svg)](https://pypistats.org/packages/tiktokrapi)
 
 **Read TikTok from Python, your terminal, or your browser. No login, no browser automation, no API key.**
 
